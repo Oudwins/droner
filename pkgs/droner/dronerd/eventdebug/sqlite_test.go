@@ -29,6 +29,13 @@ func TestSQLiteStore(t *testing.T) {
 			correlation_id TEXT,
 			payload TEXT NOT NULL
 		);
+		CREATE TABLE session_projection (
+			stream_id TEXT PRIMARY KEY, harness TEXT NOT NULL, branch TEXT, tmux_session_name TEXT,
+			backend_id TEXT NOT NULL, repo_path TEXT NOT NULL, worktree_path TEXT, remote_url TEXT NOT NULL,
+			agent_config TEXT NOT NULL, lifecycle_state TEXT NOT NULL, public_state TEXT NOT NULL,
+			last_error TEXT NOT NULL, pr_number INTEGER, pr_state TEXT, pr_ci_state TEXT, pr_updated_at DATETIME,
+			created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL
+		);
 	`)
 	if err != nil {
 		t.Fatalf("create table: %v", err)
@@ -48,7 +55,19 @@ func TestSQLiteStore(t *testing.T) {
 		t.Fatalf("insert rows: %v", err)
 	}
 
+	_, err = db.Exec(`
+		INSERT INTO session_projection (
+			stream_id, harness, branch, tmux_session_name, backend_id, repo_path, worktree_path, remote_url,
+			agent_config, lifecycle_state, public_state, last_error, created_at, updated_at
+		) VALUES ('session/a', 'opencode', 'feature', 'repo#feature', 'local', '/tmp/repo', '/tmp/wt', '',
+			'', 'session.ready', 'active.busy', '', ?, ?)
+	`, ts1, ts2)
+	if err != nil {
+		t.Fatalf("insert projection: %v", err)
+	}
+
 	store := NewSQLiteStore(db, SQLiteStoreOptions{})
+	store.projectionDB = db
 	streams, err := store.ListStreams(context.Background(), ListOptions{Limit: 10})
 	if err != nil {
 		t.Fatalf("ListStreams: %v", err)
@@ -97,6 +116,12 @@ func TestSQLiteStore(t *testing.T) {
 	}
 	if stream.Events[0].Topic != topicSessions {
 		t.Fatalf("event topic = %q, want sessions", stream.Events[0].Topic)
+	}
+	if stream.Projection == nil || stream.Projection.PublicState != "active.busy" {
+		t.Fatalf("projection = %#v, want active.busy", stream.Projection)
+	}
+	if stream.State == nil || stream.State.PublicState != "active.idle" {
+		t.Fatalf("reconstructed state = %#v, want active.idle", stream.State)
 	}
 }
 

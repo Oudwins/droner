@@ -16,6 +16,7 @@ func main() {
 	cfg := eventdebug.DefaultConfig()
 	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "listen address")
 	flag.StringVar(&cfg.DBPath, "db", cfg.DBPath, "path to sqlite database")
+	flag.StringVar(&cfg.ProjectionDBPath, "projection-db", cfg.ProjectionDBPath, "path to projection sqlite database")
 	flag.StringVar(&cfg.TableName, "table", cfg.TableName, "event log table name")
 	flag.StringVar(&cfg.Title, "title", cfg.Title, "page title")
 	flag.StringVar(&cfg.MainServerURL, "server", cfg.MainServerURL, "main dronerd base URL")

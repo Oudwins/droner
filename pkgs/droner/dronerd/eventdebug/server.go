@@ -360,7 +360,15 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func prettyJSON(raw json.RawMessage) string {
+func prettyJSON(value any) string {
+	raw, ok := value.(json.RawMessage)
+	if !ok {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Sprint(value)
+		}
+		raw = encoded
+	}
 	if len(raw) == 0 {
 		return "null"
 	}
@@ -615,6 +623,30 @@ const pageTemplate = `<!doctype html>
       display: grid;
       gap: 14px;
     }
+    .state-cards {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 4px;
+    }
+    .state-card {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-top: 4px solid var(--accent);
+      border-radius: 16px;
+      padding: 14px;
+      background: var(--panel);
+    }
+    .reconstructed-card { border-top-color: #9a5b24; }
+    .state-card-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      font-weight: 700;
+    }
+    .state-card-head .muted { font-size: 12px; font-weight: 400; }
+    .state-card-empty { color: var(--muted); padding: 14px 0; }
     .event-group {
       border: 1px solid var(--line);
       border-radius: 16px;
@@ -712,6 +744,7 @@ const pageTemplate = `<!doctype html>
     }
     @media (max-width: 900px) {
       .layout { grid-template-columns: 1fr; }
+	  .state-cards { grid-template-columns: 1fr; }
       .sidebar {
         position: static;
         height: auto;
@@ -763,8 +796,20 @@ const pageTemplate = `<!doctype html>
           <p class="muted">{{.Selected.Summary.EventCount}} total events. {{fmtElapsedBetween .Selected.Summary.FirstOccurredAt .Selected.Summary.LastOccurredAt}} total. Showing up to {{$.StreamLimit}}.</p>
           <p class="muted">first {{fmtTime .Selected.Summary.FirstOccurredAt}} | last {{fmtTime .Selected.Summary.LastOccurredAt}}</p>
         </section>
-        <section class="events">
-          {{range .SelectedGroups}}
+		<section class="events">
+		  {{if eq .Selected.Topic "sessions"}}
+			<section class="state-cards">
+			  <article class="state-card projection-card">
+				<div class="state-card-head"><span>Projection</span><span class="muted">session_projection</span></div>
+				{{if .Selected.Projection}}<pre>{{prettyJSON .Selected.Projection}}</pre>{{else}}<div class="state-card-empty">No projection row</div>{{end}}
+			  </article>
+			  <article class="state-card reconstructed-card">
+				<div class="state-card-head"><span>Reconstructed state</span><span class="muted">full event replay</span></div>
+				{{if .Selected.State}}<pre>{{prettyJSON .Selected.State}}</pre>{{else}}<div class="state-card-empty">No reconstructed state</div>{{end}}
+			  </article>
+			</section>
+		  {{end}}
+		  {{range .SelectedGroups}}
             {{if gt .EventCount 1}}
               <details class="event-group">
                 <summary class="event-group-summary">

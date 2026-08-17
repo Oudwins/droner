@@ -6,8 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/sessionevents"
+	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 
 	_ "modernc.org/sqlite"
 )
@@ -15,12 +20,14 @@ import (
 const defaultTableName = "event_log"
 
 type SQLiteStoreOptions struct {
-	TableName string
+	TableName        string
+	ProjectionDBPath string
 }
 
 type SQLiteStore struct {
-	db        *sql.DB
-	tableName string
+	db           *sql.DB
+	projectionDB *sql.DB
+	tableName    string
 }
 
 func OpenSQLite(path string, opts SQLiteStoreOptions) (*SQLiteStore, error) {
@@ -32,7 +39,24 @@ func OpenSQLite(path string, opts SQLiteStoreOptions) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	return NewSQLiteStore(db, opts), nil
+	store := NewSQLiteStore(db, opts)
+	if opts.ProjectionDBPath != "" {
+		if _, err := os.Stat(opts.ProjectionDBPath); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("stat projection sqlite: %w", err)
+		}
+		store.projectionDB, err = sql.Open("sqlite", opts.ProjectionDBPath)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open projection sqlite: %w", err)
+		}
+		if err := store.projectionDB.Ping(); err != nil {
+			_ = store.projectionDB.Close()
+			_ = db.Close()
+			return nil, fmt.Errorf("ping projection sqlite: %w", err)
+		}
+	}
+	return store, nil
 }
 
 func NewSQLiteStore(db *sql.DB, opts SQLiteStoreOptions) *SQLiteStore {
@@ -46,6 +70,9 @@ func NewSQLiteStore(db *sql.DB, opts SQLiteStoreOptions) *SQLiteStore {
 func (s *SQLiteStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
+	}
+	if s.projectionDB != nil {
+		_ = s.projectionDB.Close()
 	}
 	return s.db.Close()
 }
@@ -208,8 +235,99 @@ func (s *SQLiteStore) LoadStream(ctx context.Context, streamID string, opts Stre
 	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE topic = ? AND stream_id = ?`, s.tableName), topic, trimmed).Scan(&totalCount); err == nil {
 		stream.Summary.EventCount = totalCount
 	}
+	if topic == topicSessions {
+		state, err := s.loadReconstructedState(ctx, trimmed)
+		if err != nil {
+			return Stream{}, err
+		}
+		stream.State = &state
+		if s.projectionDB != nil {
+			projection, err := s.loadProjection(ctx, trimmed)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return Stream{}, err
+			}
+			if err == nil {
+				stream.Projection = &projection
+			}
+		}
+	}
 
 	return stream, nil
+}
+
+func (s *SQLiteStore) loadReconstructedState(ctx context.Context, streamID string) (SessionDetails, error) {
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT id, stream_id, stream_version, event_type, schema_version, occurred_at, causation_id, correlation_id, payload
+		FROM %s WHERE topic = ? AND stream_id = ? ORDER BY stream_version ASC
+	`, s.tableName), topicSessions, streamID)
+	if err != nil {
+		return SessionDetails{}, fmt.Errorf("load session state events: %w", err)
+	}
+	defer rows.Close()
+	events := make([]eventlog.Envelope, 0)
+	for rows.Next() {
+		var evt eventlog.Envelope
+		var occurredAtRaw, payloadRaw any
+		var causationID, correlationID sql.NullString
+		if err := rows.Scan(&evt.ID, &evt.StreamID, &evt.StreamVersion, &evt.Type, &evt.SchemaVersion, &occurredAtRaw, &causationID, &correlationID, &payloadRaw); err != nil {
+			return SessionDetails{}, fmt.Errorf("scan session state event: %w", err)
+		}
+		evt.OccurredAt, err = parseSQLiteTime(occurredAtRaw)
+		if err != nil {
+			return SessionDetails{}, err
+		}
+		evt.Payload, err = normalizeJSONPayload(payloadRaw)
+		if err != nil {
+			return SessionDetails{}, err
+		}
+		evt.Topic = eventlog.Topic(topicSessions)
+		evt.CausationID = eventlog.EventID(causationID.String)
+		evt.CorrelationID = correlationID.String
+		events = append(events, evt)
+	}
+	if err := rows.Err(); err != nil {
+		return SessionDetails{}, err
+	}
+	state, err := sessionevents.ReconstructState(events)
+	if err != nil {
+		return SessionDetails{}, fmt.Errorf("reconstruct session state: %w", err)
+	}
+	return sessionDetails(state), nil
+}
+
+func (s *SQLiteStore) loadProjection(ctx context.Context, streamID string) (SessionDetails, error) {
+	var state sessions.State
+	var branch, tmuxSessionName, worktreePath, prState, prCIState sql.NullString
+	var prNumber sql.NullInt64
+	var prUpdatedAt sql.NullTime
+	err := s.projectionDB.QueryRowContext(ctx, `
+		SELECT stream_id, harness, branch, tmux_session_name, backend_id, repo_path, worktree_path,
+			remote_url, agent_config, lifecycle_state, public_state, last_error, pr_number, pr_state,
+			pr_ci_state, pr_updated_at, created_at, updated_at
+		FROM session_projection WHERE stream_id = ?
+	`, streamID).Scan(&state.StreamID, &state.Harness, &branch, &tmuxSessionName, &state.BackendID, &state.RepoPath, &worktreePath,
+		&state.RemoteURL, &state.AgentConfig, &state.LifecycleState, &state.PublicState, &state.LastError, &prNumber, &prState,
+		&prCIState, &prUpdatedAt, &state.CreatedAt, &state.UpdatedAt)
+	if err != nil {
+		return SessionDetails{}, err
+	}
+	state.Branch = branch.String
+	state.TmuxSessionName = tmuxSessionName.String
+	state.WorktreePath = worktreePath.String
+	state.PRNumber = prNumber.Int64
+	state.PRState = prState.String
+	state.PRCIState = prCIState.String
+	state.PRUpdatedAt = prUpdatedAt.Time
+	return sessionDetails(state), nil
+}
+
+func sessionDetails(state sessions.State) SessionDetails {
+	details := SessionDetails{StreamID: state.StreamID, Harness: state.Harness, RequestedBranch: state.RequestedBranch, Branch: state.Branch, TmuxSessionName: state.TmuxSessionName, BackendID: state.BackendID, RepoPath: state.RepoPath, WorktreePath: state.WorktreePath, RemoteURL: state.RemoteURL, AgentConfig: state.AgentConfig, LifecycleState: state.LifecycleState.String(), PublicState: state.PublicState.String(), LastError: state.LastError, PRNumber: state.PRNumber, PRState: state.PRState, PRCIState: state.PRCIState, CreatedAt: state.CreatedAt, UpdatedAt: state.UpdatedAt}
+	if !state.PRUpdatedAt.IsZero() {
+		updatedAt := state.PRUpdatedAt
+		details.PRUpdatedAt = &updatedAt
+	}
+	return details
 }
 
 func (s *SQLiteStore) resolveStreamTopic(ctx context.Context, streamID string) (string, error) {

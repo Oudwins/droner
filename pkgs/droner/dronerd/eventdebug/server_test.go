@@ -165,8 +165,10 @@ func TestServerRendersHTMLPage(t *testing.T) {
 		streams: []StreamSummary{{Topic: topicSessions, StreamID: "session/a", EventCount: 1, FirstOccurredAt: now, LastOccurredAt: now}},
 		byID: map[string]Stream{
 			"sessions:session/a": {
-				Topic:   topicSessions,
-				Summary: StreamSummary{Topic: topicSessions, StreamID: "session/a", EventCount: 4, FirstOccurredAt: now, LastOccurredAt: now.Add(2500 * time.Millisecond)},
+				Topic:      topicSessions,
+				Summary:    StreamSummary{Topic: topicSessions, StreamID: "session/a", EventCount: 4, FirstOccurredAt: now, LastOccurredAt: now.Add(2500 * time.Millisecond)},
+				Projection: &SessionDetails{StreamID: "session/a", PublicState: "active.busy"},
+				State:      &SessionDetails{StreamID: "session/a", PublicState: "active.idle"},
 				Events: []Event{
 					{ID: "evt-1", Topic: topicSessions, StreamID: "session/a", StreamVersion: 1, EventType: "session.environment_provisioning.started", SchemaVersion: 1, OccurredAt: now, Payload: json.RawMessage(`{"path":"/tmp/repo"}`)},
 					{ID: "evt-2", Topic: topicSessions, StreamID: "session/a", StreamVersion: 2, EventType: "session.environment_provisioning.success", SchemaVersion: 1, OccurredAt: now.Add(1200 * time.Millisecond), Payload: json.RawMessage(`{"path":"/tmp/repo"}`)},
@@ -211,6 +213,9 @@ func TestServerRendersHTMLPage(t *testing.T) {
 	}
 	if !strings.Contains(body, "Reset To Here") {
 		t.Fatalf("expected reset button to render, body=%s", body)
+	}
+	if !strings.Contains(body, "Projection") || !strings.Contains(body, "Reconstructed state") || !strings.Contains(body, "active.busy") || !strings.Contains(body, "active.idle") {
+		t.Fatalf("expected projection and reconstructed state cards, body=%s", body)
 	}
 }
 

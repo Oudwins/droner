@@ -43,6 +43,17 @@ func (s *System) loadSessionStateBeforeVersion(ctx context.Context, streamID str
 	return state, count, nil
 }
 
+// ReconstructState rebuilds canonical session state from its event stream.
+func ReconstructState(events []eventlog.Envelope) (sessions.State, error) {
+	var state sessions.State
+	for _, evt := range events {
+		if _, err := applySessionEvent(&state, evt); err != nil {
+			return sessions.State{}, err
+		}
+	}
+	return state, nil
+}
+
 func applySessionEvent(s *sessions.State, evt eventlog.Envelope) (bool, error) {
 	switch evt.Type {
 	case eventtypes.SessionQueued:

@@ -37,9 +37,33 @@ type Event struct {
 }
 
 type Stream struct {
-	Topic   string        `json:"topic"`
-	Summary StreamSummary `json:"summary"`
-	Events  []Event       `json:"events"`
+	Topic      string          `json:"topic"`
+	Summary    StreamSummary   `json:"summary"`
+	Projection *SessionDetails `json:"projection,omitempty"`
+	State      *SessionDetails `json:"state,omitempty"`
+	Events     []Event         `json:"events"`
+}
+
+type SessionDetails struct {
+	StreamID        string     `json:"streamId"`
+	Harness         string     `json:"harness"`
+	RequestedBranch string     `json:"requestedBranch,omitempty"`
+	Branch          string     `json:"branch,omitempty"`
+	TmuxSessionName string     `json:"tmuxSessionName,omitempty"`
+	BackendID       string     `json:"backendId"`
+	RepoPath        string     `json:"repoPath"`
+	WorktreePath    string     `json:"worktreePath,omitempty"`
+	RemoteURL       string     `json:"remoteUrl,omitempty"`
+	AgentConfig     string     `json:"agentConfig,omitempty"`
+	LifecycleState  string     `json:"lifecycleState"`
+	PublicState     string     `json:"publicState"`
+	LastError       string     `json:"lastError,omitempty"`
+	PRNumber        int64      `json:"prNumber,omitempty"`
+	PRState         string     `json:"prState,omitempty"`
+	PRCIState       string     `json:"prCiState,omitempty"`
+	PRUpdatedAt     *time.Time `json:"prUpdatedAt,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
 type ListOptions struct {
