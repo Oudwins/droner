@@ -94,7 +94,7 @@ func (b *remoteTestBackend) HydrateCalls() int {
 	return b.hydrateCalls
 }
 
-func newRemoteTestSystem(t *testing.T) (*System, *remoteTestBackend, string, context.CancelFunc) {
+func newRemoteTestSystem(t *testing.T, configure ...func(*conf.Config)) (*System, *remoteTestBackend, string, context.CancelFunc) {
 	t.Helper()
 
 	dataDir := t.TempDir()
@@ -118,6 +118,9 @@ func newRemoteTestSystem(t *testing.T) (*System, *remoteTestBackend, string, con
 		},
 	}
 
+	for _, apply := range configure {
+		apply(config)
+	}
 	store := backends.NewStore(config)
 	backend := &remoteTestBackend{worktreeRoot: worktreeDir}
 	store.Register(backend)

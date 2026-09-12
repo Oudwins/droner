@@ -3,6 +3,7 @@ package sessionevents
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	coredb "github.com/Oudwins/droner/pkgs/droner/dronerd/db"
@@ -97,6 +98,38 @@ func applySessionEvent(s *sessions.State, evt eventlog.Envelope) (bool, error) {
 		return true, nil
 	case eventtypes.SessionHydrationRequested:
 		return false, nil
+	case eventtypes.SessionPRMergeabilityChanged:
+		if err := json.Unmarshal(evt.Payload, &s.PRMergeability); err != nil {
+			return false, err
+		}
+		return false, nil
+	case eventtypes.SessionRebaseStarted:
+		var payload rebasePayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			return false, err
+		}
+		s.LastRebaseKey = payload.Key
+		if s.RebaseAttempts == nil {
+			s.RebaseAttempts = make(map[string]bool)
+		}
+		s.RebaseAttempts[payload.Key] = true
+		s.RebaseInProgress = true
+		return applyAgentState(s, sessions.PublicStateActiveBusy, evt.OccurredAt), nil
+	case eventtypes.SessionRebaseFinished, eventtypes.SessionRebaseFailed:
+		var payload rebasePayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			return false, err
+		}
+		s.RebaseInProgress = false
+		if !s.LifecycleState.AllowsAgentRuntime() {
+			return false, nil
+		}
+		if !payload.AgentRequested {
+			applyAgentState(s, sessions.PublicStateActiveIdle, evt.OccurredAt)
+		}
+		s.LastError = payload.Error
+		s.UpdatedAt = evt.OccurredAt.UTC()
+		return true, nil
 	case eventtypes.SessionEnvironmentProvisioningStarted:
 		transition(s, sessions.LifecycleStateEnvironmentProvisioningStarted, sessions.PublicStateQueued, "", evt.OccurredAt)
 		return true, nil
@@ -109,6 +142,9 @@ func applySessionEvent(s *sessions.State, evt eventlog.Envelope) (bool, error) {
 	case eventtypes.SessionAgentBusy:
 		return applyAgentState(s, sessions.PublicStateActiveBusy, evt.OccurredAt), nil
 	case eventtypes.SessionAgentIdle:
+		if s.RebaseInProgress {
+			return false, nil
+		}
 		return applyAgentState(s, sessions.PublicStateActiveIdle, evt.OccurredAt), nil
 	case eventtypes.SessionEnvironmentProvisioningFailed:
 		payload, err := decodeFailedPayload(evt)

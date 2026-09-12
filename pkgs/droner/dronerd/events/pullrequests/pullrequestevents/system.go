@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/remote"
 	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 )
@@ -248,6 +249,14 @@ func (s *System) appendSessionSummaryEvents(ctx context.Context, sessionStreamID
 		}
 		pending = append(pending, evt)
 	}
+	mergeability := sessionPRMergeability(newSnapshot)
+	if !found || sessionPRMergeability(oldSnapshot) != mergeability {
+		evt, err := marshalPendingEvent(sessionStreamID, eventtypes.SessionPRMergeabilityChanged, mergeability, "", sessionStreamID)
+		if err != nil {
+			return err
+		}
+		pending = append(pending, evt)
+	}
 	for _, evt := range pending {
 		if _, err := s.sessionLog.Append(ctx, evt); err != nil {
 			return err
@@ -290,6 +299,7 @@ func diffPullRequestSnapshots(oldSnapshot, newSnapshot remote.PullRequestSnapsho
 	appendChange("head_ref", oldSnapshot.HeadRef, newSnapshot.HeadRef)
 	appendChange("head_sha", oldSnapshot.HeadSHA, newSnapshot.HeadSHA)
 	appendChange("base_ref", oldSnapshot.BaseRef, newSnapshot.BaseRef)
+	appendChange("base_sha", oldSnapshot.BaseSHA, newSnapshot.BaseSHA)
 	appendChange("mergeable", oldSnapshot.Mergeable, newSnapshot.Mergeable)
 	appendChange("mergeable_state", oldSnapshot.MergeableState, newSnapshot.MergeableState)
 	appendChange("requested_reviewers", oldSnapshot.RequestedReviewers, newSnapshot.RequestedReviewers)
@@ -318,6 +328,18 @@ func sessionPRState(snapshot remote.PullRequestSnapshot) string {
 		return "in_review"
 	}
 	return "open"
+}
+
+func sessionPRMergeability(snapshot remote.PullRequestSnapshot) sessions.PRMergeability {
+	return sessions.PRMergeability{
+		Number:    snapshot.Number,
+		HeadSHA:   snapshot.HeadSHA,
+		BaseRef:   snapshot.BaseRef,
+		BaseSHA:   snapshot.BaseSHA,
+		Conflicts: snapshot.MergeableState == "dirty" || (snapshot.Mergeable != nil && !*snapshot.Mergeable),
+		Draft:     snapshot.Draft,
+		Open:      snapshot.State == "open" && snapshot.ClosedAt == nil && snapshot.MergedAt == nil,
+	}
 }
 
 func remoteSubscriptionKey(remoteURL, branch string) string {

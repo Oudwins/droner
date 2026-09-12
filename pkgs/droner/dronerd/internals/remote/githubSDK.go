@@ -264,6 +264,7 @@ func normalizeGitHubPullRequest(remoteURL, owner, repo string, pull *GitHubPullR
 		HeadRef:            pull.Head.Ref,
 		HeadSHA:            pull.Head.SHA,
 		BaseRef:            pull.Base.Ref,
+		BaseSHA:            pull.Base.SHA,
 		Mergeable:          pull.Mergeable,
 		MergeableState:     pull.MergeableState,
 		RequestedReviewers: reviewers,

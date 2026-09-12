@@ -25,6 +25,7 @@ const (
 	consumerCreateProcess    = "session_create_process"
 	consumerCompleteProcess  = "session_complete_process"
 	consumerDeleteProcess    = "session_delete_process"
+	consumerRebaseProcess    = "session_rebase_process"
 	listDirectionBefore      = "before"
 	listDirectionAfter       = "after"
 )
@@ -97,6 +98,13 @@ func (s *System) Start(ctx context.Context) {
 		return
 	}
 	s.startOnce.Do(func() {
+		go s.runSubscription(ctx, consumerRebaseProcess, eventlog.Subscription{
+			ID: eventlog.SubscriberID(consumerRebaseProcess),
+			Filter: func(evt eventlog.Envelope) bool {
+				return evt.Type == eventtypes.SessionPRMergeabilityChanged || evt.Type == eventtypes.SessionAgentIdle || evt.Type == eventtypes.SessionReady
+			},
+			Handle: s.handleAutoRebase,
+		})
 		go s.enqueueHydrationRequests(ctx)
 		go s.runAgentEventBridge(ctx)
 		go s.runSubscription(ctx, consumerProjection, eventlog.Subscription{
@@ -415,6 +423,13 @@ func (s *System) ReportAgentState(ctx context.Context, streamID string, harness 
 func (s *System) appendAgentState(ctx context.Context, ref sessions.State, state agentevents.State) error {
 	s.agentStateMu.Lock()
 	defer s.agentStateMu.Unlock()
+	current, err := s.loadSessionState(ctx, ref.StreamID)
+	if err != nil {
+		return err
+	}
+	if current.RebaseInProgress || !current.LifecycleState.AllowsAgentRuntime() {
+		return nil
+	}
 	currentState, ok := s.agentStates[ref.StreamID]
 	if !ok {
 		switch ref.PublicState {
@@ -436,7 +451,7 @@ func (s *System) appendAgentState(ctx context.Context, ref sessions.State, state
 	default:
 		return ErrInvalidAgentState
 	}
-	_, err := s.appendEvent(ctx, ref.StreamID, eventType, requestStepPayload(ref.Branch), "", ref.StreamID)
+	_, err = s.appendEvent(ctx, ref.StreamID, eventType, requestStepPayload(ref.Branch), "", ref.StreamID)
 	if err == nil {
 		s.agentStates[ref.StreamID] = state
 	}

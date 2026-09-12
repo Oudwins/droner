@@ -2,12 +2,14 @@ package pullrequestevents
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	coredb "github.com/Oudwins/droner/pkgs/droner/dronerd/db"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventlogs"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/remote"
 	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 )
@@ -42,7 +44,7 @@ func TestIngestObservedWritesInitialSnapshotAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStream session: %v", err)
 	}
-	want := []eventlog.EventType{eventtypes.SessionPRLinked, eventtypes.SessionPRStateChanged, eventtypes.SessionPRCIStateChanged}
+	want := []eventlog.EventType{eventtypes.SessionPRLinked, eventtypes.SessionPRStateChanged, eventtypes.SessionPRCIStateChanged, eventtypes.SessionPRMergeabilityChanged}
 	if len(sessionEvents) != len(want) {
 		t.Fatalf("expected %d session events, got %d", len(want), len(sessionEvents))
 	}
@@ -71,6 +73,46 @@ func TestIngestObservedSkipsUnchangedSnapshot(t *testing.T) {
 	}
 	if len(prEvents) != 1 {
 		t.Fatalf("expected one PR event, got %d", len(prEvents))
+	}
+}
+
+func TestMergeabilitySummaryTracksRevisionsAndIgnoresCIChanges(t *testing.T) {
+	system := newTestSystem(t)
+	ctx := context.Background()
+	snapshot := testSnapshot("pending")
+	snapshot.BaseSHA = "base1"
+	observe := func() {
+		t.Helper()
+		if err := system.ingestObserved(ctx, "session-1", snapshot, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe() // Unknown mergeability must not be treated as conflicts.
+	snapshot.MergeableState = "dirty"
+	observe()
+	snapshot.CI.State = "passing"
+	observe()
+	snapshot.BaseSHA = "base2"
+	observe()
+	snapshot.State = "closed"
+	observe()
+	events, err := system.sessionLog.LoadStream(ctx, "session-1", eventlog.LoadStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summaries []sessions.PRMergeability
+	for _, evt := range events {
+		if evt.Type != eventtypes.SessionPRMergeabilityChanged {
+			continue
+		}
+		var summary sessions.PRMergeability
+		if err := json.Unmarshal(evt.Payload, &summary); err != nil {
+			t.Fatal(err)
+		}
+		summaries = append(summaries, summary)
+	}
+	if len(summaries) != 4 || summaries[0].Conflicts || !summaries[1].Conflicts || summaries[2].BaseSHA != "base2" || summaries[3].Open {
+		t.Fatalf("summaries: %+v", summaries)
 	}
 }
 
