@@ -55,6 +55,13 @@
   `cd pkgs/droner && go test ./... -run ^TestName$/^SubtestName$ -count=1`.
 - Use `-count=1` when you need to bypass cached results.
 
+### Live GitHub E2E sandbox
+- Repository: `git@github.com:Oudwins/droner-e2e.git`; use a temporary clone such as `/tmp/droner-e2e`, which can be reused across test runs. See its README for testing steps.
+- `fixture.txt` must contain exactly `pass` plus a newline. Its `Fixture` Actions workflow runs on PRs and pushes to `main`; change the fixture to `fail` to test failing CI, and restore it before merging.
+- Use unique branches such as `e2e/<run-id>/<scenario>` for PR discovery, CI status, close/merge, and branch-deletion scenarios. Wait for Droner to observe each transition with a deadline, then clean up the run's PRs and branches.
+- Live runs need real GitHub API access (`GITHUB_TOKEN` or `gh auth token`), an isolated Droner data directory and port, and no simulator API URL override. Cross-repository CI needs a token scoped to the sandbox; this repo's built-in Actions token cannot access it.
+- The sandbox is initialized; an automated live E2E runner is not implemented yet. Keep runner code and assertions in this Droner repo, using a temporary sandbox clone.
+
 ## Lint and formatting
 - Format files: `gofmt -w <files>`.
 - Format entire module: `gofmt -w ./pkgs/droner`.
