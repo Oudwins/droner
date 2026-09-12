@@ -29,6 +29,12 @@ const (
 	listDirectionAfter       = "after"
 )
 
+var (
+	ErrAgentHarnessMismatch = errors.New("agent harness does not match session")
+	ErrAgentRuntimeNotReady = errors.New("agent runtime is not ready")
+	ErrInvalidAgentState    = errors.New("invalid agent state")
+)
+
 type System struct {
 	log            eventlog.EventLog
 	projections    ProjectionStore
@@ -38,7 +44,9 @@ type System struct {
 	backends       *backends.Store
 	runAgentEvents func(context.Context, *slog.Logger, conf.OpenCodeConfig, func(context.Context, agentevents.Event) error) error
 
-	startOnce sync.Once
+	startOnce    sync.Once
+	agentStateMu sync.Mutex
+	agentStates  map[string]agentevents.State
 }
 
 type SessionResetter interface {
@@ -77,7 +85,7 @@ type ListItem struct {
 }
 
 func New(log eventlog.EventLog, projections ProjectionStore, resetter SessionResetter, logger *slog.Logger, config *conf.Config, backendStore *backends.Store) *System {
-	return &System{log: log, projections: projections, resetter: resetter, logger: logger, config: config, backends: backendStore, runAgentEvents: agentevents.RunOpenCode}
+	return &System{log: log, projections: projections, resetter: resetter, logger: logger, config: config, backends: backendStore, runAgentEvents: agentevents.RunOpenCode, agentStates: map[string]agentevents.State{}}
 }
 
 func (s *System) Close() error {
@@ -387,25 +395,51 @@ func (s *System) handleAgentEvent(ctx context.Context, evt agentevents.Event) er
 	if ref.Harness != conf.HarnessOpenCode.String() || !ref.LifecycleState.AllowsAgentRuntime() || ref.PublicState.IsTerminal() {
 		return nil
 	}
+	return s.appendAgentState(ctx, ref, evt.State)
+}
 
-	var (
-		eventType   eventlog.EventType
-		publicState sessions.PublicState
-	)
-	switch evt.State {
+func (s *System) ReportAgentState(ctx context.Context, streamID string, harness conf.HarnessID, state agentevents.State) error {
+	ref, err := s.projections.LoadStateByStreamID(ctx, strings.TrimSpace(streamID))
+	if err != nil {
+		return err
+	}
+	if ref.Harness != harness.String() {
+		return ErrAgentHarnessMismatch
+	}
+	if !ref.LifecycleState.AllowsAgentRuntime() || ref.PublicState.IsTerminal() {
+		return ErrAgentRuntimeNotReady
+	}
+	return s.appendAgentState(ctx, ref, state)
+}
+
+func (s *System) appendAgentState(ctx context.Context, ref sessions.State, state agentevents.State) error {
+	s.agentStateMu.Lock()
+	defer s.agentStateMu.Unlock()
+	currentState, ok := s.agentStates[ref.StreamID]
+	if !ok {
+		switch ref.PublicState {
+		case sessions.PublicStateActiveBusy:
+			currentState = agentevents.StateBusy
+		case sessions.PublicStateActiveIdle:
+			currentState = agentevents.StateIdle
+		}
+	}
+	if currentState == state {
+		return nil
+	}
+	var eventType eventlog.EventType
+	switch state {
 	case agentevents.StateBusy:
 		eventType = eventtypes.SessionAgentBusy
-		publicState = sessions.PublicStateActiveBusy
 	case agentevents.StateIdle:
 		eventType = eventtypes.SessionAgentIdle
-		publicState = sessions.PublicStateActiveIdle
 	default:
-		return nil
+		return ErrInvalidAgentState
 	}
-	if ref.PublicState == publicState {
-		return nil
+	_, err := s.appendEvent(ctx, ref.StreamID, eventType, requestStepPayload(ref.Branch), "", ref.StreamID)
+	if err == nil {
+		s.agentStates[ref.StreamID] = state
 	}
-	_, err = s.appendEvent(ctx, ref.StreamID, eventType, requestStepPayload(ref.Branch), "", ref.StreamID)
 	return err
 }
 

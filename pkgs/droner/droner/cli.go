@@ -17,6 +17,7 @@ import (
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/eventdebug"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/server"
 	"github.com/Oudwins/droner/pkgs/droner/internals/cliutil"
+	"github.com/Oudwins/droner/pkgs/droner/internals/conf"
 	"github.com/Oudwins/droner/pkgs/droner/internals/messages"
 	"github.com/Oudwins/droner/pkgs/droner/internals/schemas"
 	"github.com/Oudwins/droner/pkgs/droner/internals/timeouts"
@@ -33,12 +34,14 @@ type NewArgs struct {
 	Model     string `zog:"model"`
 	AgentName string `zog:"agent"`
 	Prompt    string `zog:"prompt"`
+	Harness   string `zog:"harness"`
 }
 
 var newArgsSchema = z.Struct(z.Shape{
 	"Model":     z.String().Optional().Trim(),
 	"AgentName": z.String().Optional().Trim(),
 	"Prompt":    z.String().Optional().Trim(),
+	"Harness":   z.String().Optional().Trim().OneOf([]string{"", conf.HarnessOpenCode.String(), conf.HarnessPi.String()}),
 })
 
 type ServeArgs struct {
@@ -80,7 +83,7 @@ func newRootCmd() *cobra.Command {
 			if len(args) > 0 {
 				return cmd.Usage()
 			}
-			return runTUICmd(cmd, nil)
+			return runTUICmd(cmd, nil, "")
 		},
 	}
 
@@ -103,15 +106,23 @@ func newRootCmd() *cobra.Command {
 var runEventDebugServer = eventdebug.Run
 
 func newTUICmd() *cobra.Command {
-	return &cobra.Command{
+	var harness string
+	cmd := &cobra.Command{
 		Use:   "tui [repo[@branch]|@branch]",
 		Short: "Open the Droner TUI",
 		Args:  cobra.MaximumNArgs(1),
-		RunE:  runTUICmd,
+		RunE: func(cmd *cobra.Command, inputs []string) error {
+			return runTUICmd(cmd, inputs, conf.HarnessID(strings.TrimSpace(harness)))
+		},
 	}
+	cmd.Flags().StringVar(&harness, "harness", "", "coding harness (opencode or pi)")
+	return cmd
 }
 
-func runTUICmd(cmd *cobra.Command, inputs []string) error {
+func runTUICmd(cmd *cobra.Command, inputs []string, harness conf.HarnessID) error {
+	if issues := conf.HarnessIDSchema.Validate(&harness); len(issues) > 0 {
+		return fmt.Errorf("invalid harness:\n%s", z.Issues.Prettify(issues))
+	}
 	if !isInteractiveTerminal() {
 		return cmd.Usage()
 	}
@@ -120,7 +131,7 @@ func runTUICmd(cmd *cobra.Command, inputs []string) error {
 		return err
 	}
 	client := sdk.NewClient()
-	return tui.Run(client, target.RepoPath, target.Branch)
+	return tui.Run(client, target.RepoPath, target.Branch, harness)
 }
 
 func printVersionInfo(cmd *cobra.Command) {
@@ -216,8 +227,9 @@ func newNewCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&args.Model, "model", "", "agent model")
-	cmd.Flags().StringVar(&args.AgentName, "agent", "", "opencode agent")
+	cmd.Flags().StringVar(&args.AgentName, "agent", "", "opencode agent (ignored by pi)")
 	cmd.Flags().StringVar(&args.Prompt, "prompt", "", "agent prompt")
+	cmd.Flags().StringVar(&args.Harness, "harness", "", "coding harness (opencode or pi)")
 	return cmd
 }
 
@@ -365,7 +377,7 @@ func runCreateSession(locator string, args *NewArgs, includeAgentConfig bool) er
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeouts.SecondLong)
 	defer cancel()
-	request := schemas.SessionCreateRequest{Path: target.RepoPath, Branch: schemas.NewSBranch(target.Branch)}
+	request := schemas.SessionCreateRequest{Path: target.RepoPath, Branch: schemas.NewSBranch(target.Branch), Harness: conf.HarnessID(args.Harness)}
 	if includeAgentConfig {
 		agentConfig := &schemas.SessionAgentConfig{Model: args.Model, AgentName: strings.TrimSpace(args.AgentName)}
 		prompt := strings.TrimSpace(args.Prompt)

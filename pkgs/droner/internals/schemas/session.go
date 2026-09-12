@@ -94,7 +94,7 @@ var SessionCreateSchema = z.Struct(z.Shape{
 	"Branch":    branch().Optional().Trim().Match(branchRegex).Not().Match(multiupleSlashes),
 	"BackendID": conf.BackendIDSchema,
 	"AgentConfig": z.Ptr(z.Struct(z.Shape{
-		"Model":     z.String().Default(conf.GetConfig().Sessions.Harness.DefaultModel()).Trim(),
+		"Model":     z.String().Optional().Trim(),
 		"AgentName": z.String().Optional().Trim(),
 		"Message":   z.Ptr(messages.MessageSchema),
 		"Command":   z.Ptr(messages.CommandInvocationSchema),

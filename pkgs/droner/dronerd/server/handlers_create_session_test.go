@@ -903,6 +903,33 @@ func TestHandlerListSessionsRejectsInvalidDirection(t *testing.T) {
 	}
 }
 
+func TestHandlerAgentStateUpdatesPiSession(t *testing.T) {
+	server, _, _, _ := newEventSourcedCreateSessionTestServer(t)
+	const (
+		streamID = "server-pi-agent-state"
+		branch   = "server-pi-agent-state-branch"
+	)
+	if _, err := server.events.CreateSession(context.Background(), sessionevents.CreateSessionInput{
+		StreamID:        streamID,
+		Harness:         conf.HarnessPi,
+		RequestedBranch: branch,
+		BackendID:       conf.BackendLocal,
+		RepoPath:        "/tmp/repo",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	waitForSessionState(t, server, branch, sessions.PublicStateActiveIdle)
+
+	payload := []byte(`{"version":1,"streamId":"server-pi-agent-state","harness":"pi","state":"busy"}`)
+	req := httptest.NewRequest(http.MethodPost, "/_session/agent-state", bytesReader(payload))
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+	waitForSessionState(t, server, branch, sessions.PublicStateActiveBusy)
+}
+
 func createEventSourcedSession(t *testing.T, server *Server, repoDir, branch string) schemas.SessionCreateResponse {
 	t.Helper()
 

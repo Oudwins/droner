@@ -72,7 +72,7 @@ func (l LocalBackend) HydrateSession(ctx context.Context, session sessions.State
 		return HydrationResult{Status: db.SessionStatusFailed, Error: "worktree path is not a directory"}, nil
 	}
 
-	if err := l.hydrateLocalRuntime(ctx, sessionName, session.WorktreePath, agentConfig); err != nil {
+	if err := l.hydrateLocalRuntime(ctx, session, agentConfig); err != nil {
 		return HydrationResult{Status: db.SessionStatusFailed, Error: err.Error()}, nil
 	}
 
@@ -83,6 +83,11 @@ func (l LocalBackend) CreateSession(ctx context.Context, session sessions.State,
 	sessionName, err := requireTmuxSessionName(session)
 	if err != nil {
 		return err
+	}
+	if agentConfig.Harness == conf.HarnessPi {
+		if _, _, err := resolvePiRuntime(); err != nil {
+			return err
+		}
 	}
 	createOpts := CreateSessionOptions{}
 	if len(opts) > 0 {
@@ -139,42 +144,17 @@ func (l LocalBackend) CreateSession(ctx context.Context, session sessions.State,
 	if err := l.runCursorWorktreeSetup(session.RepoPath, session.WorktreePath, session.Branch); err != nil {
 		return err
 	}
-	opencodeConfig := agentConfig.Opencode
-	if err := l.ensureOpencodeServer(ctx, session.WorktreePath, opencodeConfig); err != nil {
-		return err
-	}
-	opencodeSessionID := ""
-	if opencodeInputHasContent(agentConfig) {
-		var err error
-		opencodeSessionID, err = l.createOpencodeSession(ctx, opencodeConfig, session.WorktreePath)
-		if err != nil {
-			return fmt.Errorf("Create agent session from worktree %q: %w", session.WorktreePath, err)
+	switch agentConfig.Harness {
+	case "", conf.HarnessOpenCode:
+		if err := l.createOpencodeRuntime(ctx, session, agentConfig); err != nil {
+			return err
 		}
-	}
-	agentConfig.Opencode = opencodeConfig
-	if err := l.createTmuxOpencodeSession(sessionName, session.WorktreePath, agentConfig, opencodeSessionID); err != nil {
-		return err
-	}
-	if opencodeInputHasContent(agentConfig) {
-		cfg := opencodeConfig
-		opencodeSession := opencodeSessionID
-		dir := session.WorktreePath
-		model := agentConfig.Model
-		agentName := agentConfig.AgentName
-		message := agentConfig.Message
-		command := messages.CloneCommand(agentConfig.Command)
-		go func() {
-			promptCtx, cancel := context.WithTimeout(context.Background(), opencodeAutorunTimeout)
-			defer cancel()
-			if err := l.sendOpencodeInitialInput(promptCtx, cfg, opencodeSession, dir, model, agentName, message, command); err != nil {
-				slog.Warn(
-					"failed to autorun opencode prompt",
-					slog.String("sessionID", session.Branch),
-					slog.String("opencodeSessionID", opencodeSession),
-					slog.String("error", err.Error()),
-				)
-			}
-		}()
+	case conf.HarnessPi:
+		if err := l.createTmuxPiSession(session, agentConfig, true); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported harness %q", agentConfig.Harness)
 	}
 	if err := l.createTmuxTerminalWindow(sessionName, session.WorktreePath); err != nil {
 		return err
@@ -511,6 +491,48 @@ func (l LocalBackend) createTmuxOpencodeSession(sessionName string, worktreePath
 	return nil
 }
 
+func (l LocalBackend) createOpencodeRuntime(ctx context.Context, session sessions.State, agentConfig AgentConfig) error {
+	opencodeConfig := agentConfig.Opencode
+	if err := l.ensureOpencodeServer(ctx, session.WorktreePath, opencodeConfig); err != nil {
+		return err
+	}
+	opencodeSessionID := ""
+	if opencodeInputHasContent(agentConfig) {
+		var err error
+		opencodeSessionID, err = l.createOpencodeSession(ctx, opencodeConfig, session.WorktreePath)
+		if err != nil {
+			return fmt.Errorf("Create agent session from worktree %q: %w", session.WorktreePath, err)
+		}
+	}
+	agentConfig.Opencode = opencodeConfig
+	if err := l.createTmuxOpencodeSession(session.TmuxSessionName, session.WorktreePath, agentConfig, opencodeSessionID); err != nil {
+		return err
+	}
+	if !opencodeInputHasContent(agentConfig) {
+		return nil
+	}
+	cfg := opencodeConfig
+	opencodeSession := opencodeSessionID
+	dir := session.WorktreePath
+	model := agentConfig.Model
+	agentName := agentConfig.AgentName
+	message := agentConfig.Message
+	command := messages.CloneCommand(agentConfig.Command)
+	go func() {
+		promptCtx, cancel := context.WithTimeout(context.Background(), opencodeAutorunTimeout)
+		defer cancel()
+		if err := l.sendOpencodeInitialInput(promptCtx, cfg, opencodeSession, dir, model, agentName, message, command); err != nil {
+			slog.Warn(
+				"failed to autorun opencode prompt",
+				slog.String("sessionID", session.Branch),
+				slog.String("opencodeSessionID", opencodeSession),
+				slog.String("error", err.Error()),
+			)
+		}
+	}()
+	return nil
+}
+
 func opencodeMessageHasContent(message *messages.Message) bool {
 	if message == nil || len(message.Parts) == 0 {
 		return false
@@ -567,13 +589,33 @@ func (l LocalBackend) selectTmuxWindow(sessionName string, target string) error 
 	return nil
 }
 
-func (l LocalBackend) hydrateLocalRuntime(ctx context.Context, sessionName string, worktreePath string, agentConfig AgentConfig) (retErr error) {
+func (l LocalBackend) hydrateLocalRuntime(ctx context.Context, session sessions.State, agentConfig AgentConfig) (retErr error) {
 	defer func() {
 		if retErr == nil {
 			return
 		}
-		_ = l.killTmuxSession(sessionName)
+		_ = l.killTmuxSession(session.TmuxSessionName)
 	}()
+	switch agentConfig.Harness {
+	case "", conf.HarnessOpenCode:
+		return l.hydrateOpencodeRuntime(ctx, session.TmuxSessionName, session.WorktreePath, agentConfig)
+	case conf.HarnessPi:
+		if err := l.createTmuxPiSession(session, agentConfig, false); err != nil {
+			return err
+		}
+		if err := l.createTmuxTerminalWindow(session.TmuxSessionName, session.WorktreePath); err != nil {
+			return err
+		}
+		if err := l.createTmuxTerminalSplitWindow(session.TmuxSessionName, session.WorktreePath); err != nil {
+			return err
+		}
+		return l.selectTmuxWindow(session.TmuxSessionName, "^")
+	default:
+		return fmt.Errorf("unsupported harness %q", agentConfig.Harness)
+	}
+}
+
+func (l LocalBackend) hydrateOpencodeRuntime(ctx context.Context, sessionName string, worktreePath string, agentConfig AgentConfig) error {
 
 	opencodeConfig := agentConfig.Opencode
 	if err := l.ensureOpencodeServer(ctx, worktreePath, opencodeConfig); err != nil {

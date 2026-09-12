@@ -22,13 +22,14 @@ func (b BackendID) String() string {
 
 const (
 	HarnessOpenCode HarnessID = "opencode"
+	HarnessPi       HarnessID = "pi"
 )
 
 type HarnessID string
 
-var configHarnessIDSchema = z.StringLike[HarnessID]().OneOf([]HarnessID{HarnessOpenCode}).Default(HarnessOpenCode)
+var configHarnessIDSchema = z.StringLike[HarnessID]().OneOf([]HarnessID{HarnessOpenCode, HarnessPi}).Default(HarnessOpenCode)
 
-var HarnessIDSchema = z.StringLike[HarnessID]().OneOf([]HarnessID{HarnessOpenCode}).DefaultFunc(func() HarnessID {
+var HarnessIDSchema = z.StringLike[HarnessID]().OneOf([]HarnessID{HarnessOpenCode, HarnessPi}).DefaultFunc(func() HarnessID {
 	return GetConfig().Sessions.Harness.Defaults.Selected
 })
 
@@ -40,6 +41,10 @@ type OpenCodeConfig struct {
 	DefaultModel string `json:"defaultModel" zog:"defaultModel"`
 	Hostname     string `json:"hostname" zog:"hostname"`
 	Port         int    `json:"port" zog:"port"`
+}
+
+type PiConfig struct {
+	DefaultModel string `json:"defaultModel" zog:"defaultModel"`
 }
 
 type SessionNamingStrategy string
@@ -60,6 +65,7 @@ type LocalBackendConfig struct {
 
 type SessionHarnessProvidersConfig struct {
 	OpenCode OpenCodeConfig `json:"openCode" zog:"openCode"`
+	Pi       PiConfig       `json:"pi" zog:"pi"`
 }
 
 type SessionHarnessDefaultsConfig struct {
@@ -75,6 +81,8 @@ func (c SessionHarnessConfig) DefaultModel() string {
 	switch c.Defaults.Selected {
 	case "", HarnessOpenCode:
 		return c.Providers.OpenCode.DefaultModel
+	case HarnessPi:
+		return c.Providers.Pi.DefaultModel
 	default:
 		return ""
 	}
@@ -109,6 +117,9 @@ var SessionsConfigSchema = z.Struct(z.Shape{
 				"DefaultModel": z.String().Default("openai/gpt-5.5").Trim(),
 				"Hostname":     z.String().Default("127.0.0.1"),
 				"Port":         z.Int().Default(4096),
+			}),
+			"Pi": z.Struct(z.Shape{
+				"DefaultModel": z.String().Default("openai/gpt-5.6-sol").Trim(),
 			}),
 		}),
 	}),

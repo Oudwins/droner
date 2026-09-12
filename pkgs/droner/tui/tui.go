@@ -137,18 +137,26 @@ type sessionComposerModel struct {
 	pasteFallbackValue  string
 }
 
-func Run(client *sdk.Client, repoPath string, branch string) error {
+func Run(client *sdk.Client, repoPath string, branch string, harness conf.HarnessID) error {
 	fileCandidates, err := loadRepoFileCandidates(repoPath)
 	if err != nil {
 		return err
 	}
-	slashCommands, err := loadGlobalOpencodeSlashCommands()
+	config := conf.GetConfig()
+	harnessConfig := config.Sessions.Harness
+	harnessConfig.Defaults.Selected = harness
+	var slashCommands []slashCommand
+	switch harness {
+	case conf.HarnessPi:
+		slashCommands, err = loadPiSlashCommands(repoPath)
+	default:
+		slashCommands, err = loadGlobalOpencodeSlashCommands()
+	}
 	if err != nil {
 		return err
 	}
-	config := conf.GetConfig()
 	agentNames := config.TUI.AgentNames
-	defaultModel := config.Sessions.Harness.DefaultModel()
+	defaultModel := harnessConfig.DefaultModel()
 	prompt, rawInput, agentName, submitted, err := runSessionComposer(repoPath, fileCandidates, slashCommands, agentNames, defaultModel)
 	if err != nil {
 		return err
@@ -160,6 +168,7 @@ func Run(client *sdk.Client, repoPath string, branch string) error {
 		return err
 	}
 	request := buildSessionCreateRequest(repoPath, branch, agentName, rawInput, prompt, slashCommands)
+	request.Harness = harness
 	ctx, cancel := context.WithTimeout(context.Background(), timeouts.SecondLong)
 	defer cancel()
 	response, err := client.CreateSession(ctx, request)

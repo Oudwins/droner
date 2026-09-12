@@ -84,7 +84,7 @@ func TestCLINewDeleteAndComplete(t *testing.T) {
 				}
 				branch := schemas.NewSBranch("simple-new")
 				w.WriteHeader(http.StatusAccepted)
-				_ = json.NewEncoder(w).Encode(&schemas.SessionCreateResponse{ID: "stream-new", Harness: conf.HarnessOpenCode, Branch: &branch, TaskID: "task-new"})
+				_ = json.NewEncoder(w).Encode(&schemas.SessionCreateResponse{ID: "stream-new", Harness: conf.HarnessPi, Branch: &branch, TaskID: "task-new"})
 				return
 			}
 			if r.Method == http.MethodDelete {
@@ -108,12 +108,12 @@ func TestCLINewDeleteAndComplete(t *testing.T) {
 	conf.GetConfig().Projects.ParentPaths = []string{parentDir}
 
 	output, err := captureOutput(t, func() error {
-		return executeCLI([]string{"new", "repo@feature", "--agent", "plan", "--prompt", "hello"})
+		return executeCLI([]string{"new", "repo@feature", "--harness", "pi", "--agent", "plan", "--prompt", "hello"})
 	})
 	if err != nil {
 		t.Fatalf("run new: %v", err)
 	}
-	if !strings.Contains(output, "harness: opencode") || !strings.Contains(output, "branch: simple-new") || !strings.Contains(output, "id: stream-new") {
+	if !strings.Contains(output, "harness: pi") || !strings.Contains(output, "branch: simple-new") || !strings.Contains(output, "id: stream-new") {
 		t.Fatalf("unexpected new output: %s", output)
 	}
 	if createRequest.AgentConfig == nil {
@@ -130,6 +130,9 @@ func TestCLINewDeleteAndComplete(t *testing.T) {
 	}
 	if createRequest.Branch.String() != "feature" {
 		t.Fatalf("branch = %q, want %q", createRequest.Branch.String(), "feature")
+	}
+	if createRequest.Harness != conf.HarnessPi {
+		t.Fatalf("harness = %q, want pi", createRequest.Harness)
 	}
 
 	output, err = captureOutput(t, func() error {

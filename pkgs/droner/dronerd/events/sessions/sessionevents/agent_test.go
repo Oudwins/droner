@@ -3,6 +3,7 @@ package sessionevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -107,4 +108,62 @@ func TestHandleAgentEventResolvesSessionByWorktreePath(t *testing.T) {
 	waitForPublicState(t, system, branch, sessions.PublicStateActiveIdle)
 
 	assertEventOrder(t, loadEventTypes(t, dataDir, streamID), eventtypes.SessionReady, eventtypes.SessionAgentBusy, eventtypes.SessionAgentIdle)
+}
+
+func TestReportAgentStateForPiIsIdempotent(t *testing.T) {
+	system, _, dataDir, _ := newRemoteTestSystem(t)
+	const (
+		streamID = "stream-pi-agent-1"
+		branch   = "pi-agent-events-branch"
+	)
+	if _, err := system.CreateSession(context.Background(), CreateSessionInput{
+		StreamID:        streamID,
+		Harness:         conf.HarnessPi,
+		RequestedBranch: branch,
+		BackendID:       conf.BackendLocal,
+		RepoPath:        "/tmp/repo",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	waitForPublicState(t, system, branch, sessions.PublicStateActiveIdle)
+
+	if err := system.ReportAgentState(context.Background(), streamID, conf.HarnessPi, agentevents.StateBusy); err != nil {
+		t.Fatalf("ReportAgentState busy: %v", err)
+	}
+	if err := system.ReportAgentState(context.Background(), streamID, conf.HarnessPi, agentevents.StateBusy); err != nil {
+		t.Fatalf("ReportAgentState duplicate busy: %v", err)
+	}
+	if err := system.ReportAgentState(context.Background(), streamID, conf.HarnessPi, agentevents.StateIdle); err != nil {
+		t.Fatalf("ReportAgentState idle: %v", err)
+	}
+	waitForPublicState(t, system, branch, sessions.PublicStateActiveIdle)
+
+	eventTypes := loadEventTypes(t, dataDir, streamID)
+	busyEvents := 0
+	for _, eventType := range eventTypes {
+		if eventType == eventtypes.SessionAgentBusy {
+			busyEvents++
+		}
+	}
+	if busyEvents != 1 {
+		t.Fatalf("busy event count = %d, want 1 (%v)", busyEvents, eventTypes)
+	}
+}
+
+func TestReportAgentStateRejectsHarnessMismatch(t *testing.T) {
+	system, _, _, _ := newRemoteTestSystem(t)
+	const branch = "pi-agent-harness-branch"
+	if _, err := system.CreateSession(context.Background(), CreateSessionInput{
+		StreamID:        "stream-pi-agent-2",
+		Harness:         conf.HarnessPi,
+		RequestedBranch: branch,
+		BackendID:       conf.BackendLocal,
+		RepoPath:        "/tmp/repo",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	waitForPublicState(t, system, branch, sessions.PublicStateActiveIdle)
+	if err := system.ReportAgentState(context.Background(), "stream-pi-agent-2", conf.HarnessOpenCode, agentevents.StateBusy); !errors.Is(err, ErrAgentHarnessMismatch) {
+		t.Fatalf("error = %v, want ErrAgentHarnessMismatch", err)
+	}
 }

@@ -1,17 +1,38 @@
 package tui
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/Oudwins/droner/pkgs/droner/internals/messages"
+	"github.com/Oudwins/droner/pkgs/droner/internals/timeouts"
 )
 
 type slashCommand struct {
 	Name        string
 	Description string
+}
+
+var execSlashCommand = exec.CommandContext
+
+type piCommandsResponse struct {
+	ID      string          `json:"id"`
+	Success bool            `json:"success"`
+	Error   json.RawMessage `json:"error"`
+	Data    struct {
+		Commands []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"commands"`
+	} `json:"data"`
 }
 
 func loadGlobalOpencodeSlashCommands() ([]slashCommand, error) {
@@ -20,6 +41,45 @@ func loadGlobalOpencodeSlashCommands() ([]slashCommand, error) {
 		return nil, err
 	}
 	return loadSlashCommandsFromDir(filepath.Join(homeDir, ".config", "opencode", "commands"))
+}
+
+func loadPiSlashCommands(repoPath string) ([]slashCommand, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeouts.SecondDefault)
+	defer cancel()
+	cmd := execSlashCommand(ctx, "pi", "--mode", "rpc", "--no-session")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader("{\"id\":\"droner-commands\",\"type\":\"get_commands\"}\n")
+	output, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("pi command discovery timed out: %w", ctx.Err())
+		}
+		return nil, fmt.Errorf("failed to discover pi commands: %w", err)
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(output)))
+	for scanner.Scan() {
+		var response piCommandsResponse
+		if json.Unmarshal(scanner.Bytes(), &response) != nil || response.ID != "droner-commands" {
+			continue
+		}
+		if !response.Success {
+			return nil, fmt.Errorf("pi command discovery failed: %s", response.Error)
+		}
+		commands := make([]slashCommand, 0, len(response.Data.Commands))
+		for _, command := range response.Data.Commands {
+			name := strings.TrimSpace(command.Name)
+			if name == "" {
+				continue
+			}
+			commands = append(commands, slashCommand{Name: name, Description: command.Description})
+		}
+		sort.Slice(commands, func(i int, j int) bool { return commands[i].Name < commands[j].Name })
+		return commands, nil
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("pi command discovery returned no response")
 }
 
 func loadSlashCommandsFromDir(dir string) ([]slashCommand, error) {

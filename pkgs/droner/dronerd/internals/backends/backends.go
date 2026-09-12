@@ -34,6 +34,7 @@ type AgentConfig struct {
 	Message   *messages.Message
 	Command   *messages.CommandInvocation
 	Opencode  conf.OpenCodeConfig
+	Pi        conf.PiConfig
 }
 
 func (c AgentConfig) ToDescription() string {

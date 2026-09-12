@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/agentevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/sessionevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/repo"
+	"github.com/Oudwins/droner/pkgs/droner/internals/conf"
 	"github.com/Oudwins/droner/pkgs/droner/internals/schemas"
 	"github.com/Oudwins/zog/zhttp"
 	"github.com/google/uuid"
@@ -42,6 +44,38 @@ func (s *Server) HandlerShutdown(_ *slog.Logger, w http.ResponseWriter, r *http.
 		time.Sleep(100 * time.Millisecond)
 		s.Shutdown()
 	}()
+}
+
+type agentStateRequest struct {
+	Version  int               `json:"version"`
+	StreamID string            `json:"streamId"`
+	Harness  conf.HarnessID    `json:"harness"`
+	State    agentevents.State `json:"state"`
+}
+
+func (s *Server) HandlerAgentState(logger *slog.Logger, w http.ResponseWriter, r *http.Request) {
+	var request agentStateRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		RenderJSON(w, r, JsonResponseError(JsonResponseErrorCodeInvalidJson, "Invalid json", nil), Render.Status(http.StatusBadRequest))
+		return
+	}
+	if request.Version != 1 || strings.TrimSpace(request.StreamID) == "" || request.Harness != conf.HarnessPi || (request.State != agentevents.StateBusy && request.State != agentevents.StateIdle) {
+		RenderJSON(w, r, JsonResponseError(JsonResponseErrorCodeValidationFailed, "Schema validation failed", nil), Render.Status(http.StatusBadRequest))
+		return
+	}
+	if err := s.events.ReportAgentState(r.Context(), request.StreamID, request.Harness, request.State); err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			http.Error(w, "session not found", http.StatusNotFound)
+		case errors.Is(err, sessionevents.ErrAgentRuntimeNotReady), errors.Is(err, sessionevents.ErrAgentHarnessMismatch):
+			http.Error(w, err.Error(), http.StatusConflict)
+		default:
+			logger.Error("Failed to report agent state", slog.String("error", err.Error()))
+			http.Error(w, "failed to report agent state", http.StatusInternalServerError)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) HandlerCreateSession(logger *slog.Logger, w http.ResponseWriter, r *http.Request) {

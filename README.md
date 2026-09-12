@@ -156,6 +156,9 @@ curl -sS -X POST http://localhost:57876/sessions \
     }
   }'
 
+# create a Pi session (Pi must be installed locally)
+droner new --harness pi --prompt "review the repo"
+
 # list up to the last 100 sessions of any status
 curl -sS http://localhost:57876/sessions
 
@@ -200,6 +203,9 @@ Example:
           "defaultModel": "openai/gpt-5-mini",
           "hostname": "127.0.0.1",
           "port": 4096
+        },
+        "pi": {
+          "defaultModel": "openai/gpt-5.6-sol"
         }
       }
     },
@@ -210,6 +216,8 @@ Example:
   }
 }
 ```
+
+Set `sessions.harness.defaults.selected` to `pi` to use Pi from the TUI. Droner launches Pi's native interactive UI with the user's normal Pi configuration and resumes the most recent Pi conversation for the session worktree. Completing or deleting a Droner session does not remove its Pi conversation history.
 
 Environment variables:
 

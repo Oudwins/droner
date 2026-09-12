@@ -47,6 +47,12 @@ func (s *System) defaultAgentConfig(harness conf.HarnessID) (backends.AgentConfi
 			Model:    s.config.Sessions.Harness.Providers.OpenCode.DefaultModel,
 			Opencode: s.config.Sessions.Harness.Providers.OpenCode,
 		}, nil
+	case conf.HarnessPi:
+		return backends.AgentConfig{
+			Harness: conf.HarnessPi,
+			Model:   s.config.Sessions.Harness.Providers.Pi.DefaultModel,
+			Pi:      s.config.Sessions.Harness.Providers.Pi,
+		}, nil
 	default:
 		return backends.AgentConfig{}, fmt.Errorf("unsupported harness %q", harness)
 	}
