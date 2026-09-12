@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/githubmock"
 )
 
 type ServerOptions struct {
@@ -99,6 +101,7 @@ func ListenAndServe(ctx context.Context, addr string, store Store, opts ServerOp
 }
 
 func (s *Server) routes() {
+	s.mux.Handle("/github/", http.StripPrefix("/github", githubmock.New()))
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/reset", s.handleReset)
 	s.mux.HandleFunc("/streams/", s.handleStreamPage)
@@ -759,6 +762,7 @@ const pageTemplate = `<!doctype html>
     <aside class="sidebar">
       <h1>{{.Title}}</h1>
       <p class="muted">Internal event stream browser for debugging and replay inspection.</p>
+      <p><a href="/github/">GitHub mock lab ↗</a></p>
       <form class="search" method="get" action="/">
         <div class="topic-options">
           <label><input type="checkbox" name="topic" value="all" {{if topicSelected .Topics "all"}}checked{{end}}> all topics</label>

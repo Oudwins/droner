@@ -268,6 +268,24 @@ just test       # run Go tests
 just build-all  # build both binaries into ./bin
 ```
 
+### GitHub mock lab
+
+The debugger includes an independent, in-memory GitHub simulator at
+<http://localhost:57877/github/>. Point Droner's GitHub client at it with:
+
+```sh
+DRONERD_GITHUB_API_BASE_URL=http://localhost:57877/github/api GITHUB_TOKEN=mock just dev
+```
+
+Branches appear after Droner polls them. Select a branch, explicitly create/edit
+its simulated branch or PR documents, and **Save repository**. Droner observes
+changes on subsequent polls. The UI also controls reviews, CI statuses/checks,
+HTTP failures, rate limits, delays, and disconnects, and displays request history.
+The mock accepts any token; restarting the debugger clears its state.
+
+See [simulator API and document examples](pkgs/droner/dronerd/githubmock/README.md)
+for programmatic control and details.
+
 ## Acknowledgements
 
 Huge thanks to everyone that inspired me to write this

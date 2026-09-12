@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/auth"
+	"github.com/Oudwins/droner/pkgs/droner/internals/env"
 	"github.com/Oudwins/droner/pkgs/droner/internals/timeouts"
 	"github.com/Oudwins/droner/pkgs/droner/sdk"
 )
@@ -110,7 +111,7 @@ func newLiveGitHubSDK() *liveGitHubSDK {
 	}
 	return &liveGitHubSDK{
 		token:      token,
-		apiBaseURL: "https://api.github.com",
+		apiBaseURL: strings.TrimRight(strings.TrimSpace(env.Get().GITHUB_API_BASE_URL), "/"),
 		httpClient: &http.Client{Timeout: timeouts.SecondDefault},
 	}
 }
