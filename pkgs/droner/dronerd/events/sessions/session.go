@@ -14,25 +14,29 @@ import (
 )
 
 type State struct {
-	StreamID        string
-	Harness         string
-	RequestedBranch string
-	Branch          string
-	TmuxSessionName string
-	BackendID       string
-	RepoPath        string
-	WorktreePath    string
-	RemoteURL       string
-	AgentConfig     string
-	LifecycleState  LifecycleState
-	PublicState     PublicState
-	LastError       string
-	PRNumber        int64
-	PRState         string
-	PRCIState       string
-	PRUpdatedAt     time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	StreamID         string
+	Harness          string
+	RequestedBranch  string
+	Branch           string
+	TmuxSessionName  string
+	BackendID        string
+	RepoPath         string
+	WorktreePath     string
+	RemoteURL        string
+	AgentConfig      string
+	LifecycleState   LifecycleState
+	PublicState      PublicState
+	LastError        string
+	PRNumber         int64
+	PRState          string
+	PRCIState        string
+	PRUpdatedAt      time.Time
+	PRStreamID       string
+	LastRebaseKey    string
+	RebaseAttempts   map[string]bool
+	RebaseInProgress bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 func DeriveNames(repoPath string, worktreeDir string, branch string) (string, string, error) {

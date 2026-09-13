@@ -94,12 +94,14 @@ type BackendsConfig struct {
 }
 
 type SessionsConfig struct {
-	Backends BackendsConfig       `json:"backends" zog:"backends"`
-	Harness  SessionHarnessConfig `json:"harness" zog:"harness"`
-	Naming   SessionNamingConfig  `json:"naming" zog:"naming"`
+	Backends   BackendsConfig       `json:"backends" zog:"backends"`
+	Harness    SessionHarnessConfig `json:"harness" zog:"harness"`
+	Naming     SessionNamingConfig  `json:"naming" zog:"naming"`
+	AutoRebase AutoRebaseConfig     `json:"autoRebase" zog:"autoRebase"`
 }
 
 var SessionsConfigSchema = z.Struct(z.Shape{
+	"AutoRebase": autoRebaseConfigSchema,
 	"Backends": z.Struct(
 		z.Shape{
 			"Default": configBackendIDSchema,

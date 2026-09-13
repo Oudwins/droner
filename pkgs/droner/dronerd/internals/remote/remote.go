@@ -33,7 +33,8 @@ type PullRequestSnapshot struct {
 	HeadRef            string          `json:"headRef"`
 	HeadSHA            string          `json:"headSha"`
 	BaseRef            string          `json:"baseRef"`
-	Mergeable          *bool           `json:"mergeable,omitempty"`
+	BaseSHA            string          `json:"baseSha"`
+	Mergeable          *bool           `json:"mergeable"`
 	MergeableState     string          `json:"mergeableState"`
 	RequestedReviewers []string        `json:"requestedReviewers"`
 	RequestedTeams     []string        `json:"requestedTeams"`

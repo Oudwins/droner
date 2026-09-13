@@ -25,6 +25,7 @@ const (
 	consumerCreateProcess    = "session_create_process"
 	consumerCompleteProcess  = "session_complete_process"
 	consumerDeleteProcess    = "session_delete_process"
+	consumerRebaseProcess    = "session_rebase_process"
 	listDirectionBefore      = "before"
 	listDirectionAfter       = "after"
 )
@@ -38,6 +39,7 @@ var (
 type System struct {
 	log            eventlog.EventLog
 	projections    ProjectionStore
+	pullRequests   PullRequestReader
 	resetter       SessionResetter
 	logger         *slog.Logger
 	config         *conf.Config
@@ -84,8 +86,8 @@ type ListItem struct {
 	State           sessions.PublicState
 }
 
-func New(log eventlog.EventLog, projections ProjectionStore, resetter SessionResetter, logger *slog.Logger, config *conf.Config, backendStore *backends.Store) *System {
-	return &System{log: log, projections: projections, resetter: resetter, logger: logger, config: config, backends: backendStore, runAgentEvents: agentevents.RunOpenCode, agentStates: map[string]agentevents.State{}}
+func New(log eventlog.EventLog, projections ProjectionStore, pullRequests PullRequestReader, resetter SessionResetter, logger *slog.Logger, config *conf.Config, backendStore *backends.Store) *System {
+	return &System{log: log, projections: projections, pullRequests: pullRequests, resetter: resetter, logger: logger, config: config, backends: backendStore, runAgentEvents: agentevents.RunOpenCode, agentStates: map[string]agentevents.State{}}
 }
 
 func (s *System) Close() error {
@@ -97,6 +99,13 @@ func (s *System) Start(ctx context.Context) {
 		return
 	}
 	s.startOnce.Do(func() {
+		go s.runSubscription(ctx, consumerRebaseProcess, eventlog.Subscription{
+			ID: eventlog.SubscriberID(consumerRebaseProcess),
+			Filter: func(evt eventlog.Envelope) bool {
+				return evt.Type == eventtypes.SessionPRUpdated || evt.Type == eventtypes.SessionAgentIdle || evt.Type == eventtypes.SessionReady
+			},
+			Handle: s.handleAutoRebase,
+		})
 		go s.enqueueHydrationRequests(ctx)
 		go s.runAgentEventBridge(ctx)
 		go s.runSubscription(ctx, consumerProjection, eventlog.Subscription{
@@ -415,6 +424,13 @@ func (s *System) ReportAgentState(ctx context.Context, streamID string, harness 
 func (s *System) appendAgentState(ctx context.Context, ref sessions.State, state agentevents.State) error {
 	s.agentStateMu.Lock()
 	defer s.agentStateMu.Unlock()
+	current, err := s.loadSessionState(ctx, ref.StreamID)
+	if err != nil {
+		return err
+	}
+	if current.RebaseInProgress || !current.LifecycleState.AllowsAgentRuntime() {
+		return nil
+	}
 	currentState, ok := s.agentStates[ref.StreamID]
 	if !ok {
 		switch ref.PublicState {
@@ -436,7 +452,7 @@ func (s *System) appendAgentState(ctx context.Context, ref sessions.State, state
 	default:
 		return ErrInvalidAgentState
 	}
-	_, err := s.appendEvent(ctx, ref.StreamID, eventType, requestStepPayload(ref.Branch), "", ref.StreamID)
+	_, err = s.appendEvent(ctx, ref.StreamID, eventType, requestStepPayload(ref.Branch), "", ref.StreamID)
 	if err == nil {
 		s.agentStates[ref.StreamID] = state
 	}

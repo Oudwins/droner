@@ -227,6 +227,73 @@ Environment variables:
 - `DRONERD_LOG_OUTPUT`: set log sink to `std`, `file`, or `both` (defaults to `file`)
 - `GITHUB_TOKEN`: optional GitHub token (preferred for CI); otherwise droner falls back to `gh auth token`
 
+### Automatic conflict rebasing
+
+When GitHub reports merge conflicts for an open PR, Droner waits until its session
+is `active.idle`, marks it `active.busy`, fetches the latest base branch, and
+rebases the session worktree. If Git stops on conflicts, Droner resumes the
+session's OpenCode or Pi agent with a conflict-resolution prompt. The harness's
+normal idle notification returns the session to `active.idle`. A clean rebase
+returns to idle immediately.
+
+Configure this under `sessions.autoRebase` in `droner.json`, then restart dronerd:
+
+```json
+{
+  "sessions": {
+    "autoRebase": {
+      "enabled": true,
+      "remote": "origin",
+      "baseBranch": "main",
+      "includeDrafts": false,
+      "resolveConflicts": true,
+      "push": false,
+      "timeoutSeconds": 120,
+      "model": "",
+      "agentName": "build"
+    }
+  }
+}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Enable automatic rebasing of idle sessions with remote conflicts. |
+| `remote` | `"origin"` | Git remote to fetch from and, when enabled, push to. |
+| `baseBranch` | `"main"` | Only handle PRs targeting this branch. Set to `""` to follow each PR's base branch. |
+| `includeDrafts` | `false` | Also handle draft PRs. |
+| `resolveConflicts` | `true` | Start the agent when Git reports conflicts. When false, leave the conflicted rebase for manual resolution and return to idle. |
+| `push` | `false` | Push clean rebases and instruct the resolver to push after resolving and testing. Uses an explicit force-with-lease against the observed PR head. |
+| `timeoutSeconds` | `120` | Timeout for fetching, rebasing, optional pushing, and dispatching the agent; does not limit the agent's subsequent work. |
+| `model` | `""` | Resolver model override; empty inherits the session's model. Uses the session's existing harness. |
+| `agentName` | `"build"` | OpenCode agent to use for resolution. Pi uses its normal agent. |
+| `prompt` | Built-in resolution prompt | Replace the instructions sent to the agent. Supports `{branch}`, `{baseBranch}`, `{remote}`, and `{pushInstruction}`. |
+
+The built-in prompt asks the agent to preserve both branches' intent, resolve and
+stage conflicts, continue the rebase, and run relevant tests. Include
+`{pushInstruction}` in custom prompts to retain the configured push instructions.
+OpenCode resumes the latest conversation for the worktree; Pi restarts its idle
+pane with `--continue` and the selected model.
+
+Only confirmed conflicts trigger this flow; unknown mergeability, failing CI,
+and required reviews do not. Droner preserves uncommitted changes and refuses to
+start over an existing rebase, merge, cherry-pick, or revert. It fetches into the
+session worktree without changing the main worktree's branch.
+
+Each PR head/base revision gets one automatic attempt, recorded in the session
+event log. Repeated polls, agent idle notifications, and daemon restarts do not
+repeat that attempt; a new PR head or base SHA permits another attempt. Fetch,
+Git, and agent-dispatch failures are recorded as `session.rebase.failed` and
+return the session to idle for inspection. An interrupted rebase is left in place
+for manual recovery. The debugger shows PR update notifications and rebase events.
+
+Mergeability, reviews, and CI live together in the persisted PR snapshot. Sessions
+retain their linked PR's stream ID; `session.pr.updated` notifies the rebase process
+to read that PR's latest state. GitHub's nullable `mergeable` and `mergeable_state`
+are preserved, so unknown mergeability and review/check blockers remain distinct
+from confirmed conflicts. The process also reads the latest PR when a session
+becomes idle or ready.
+
 ## Cursor worktree setup
 
 When using the local backend, droner looks for an optional repo-local config at `.cursor/worktrees.json` while creating a new session. If the file exists, droner runs each command in `setup-worktree` independently inside the new worktree before tmux and agent startup.
@@ -267,6 +334,24 @@ just cli --help # build the CLI and run it
 just test       # run Go tests
 just build-all  # build both binaries into ./bin
 ```
+
+### GitHub mock lab
+
+The debugger includes an independent, in-memory GitHub simulator at
+<http://localhost:57877/github/>. Point Droner's GitHub client at it with:
+
+```sh
+DRONERD_GITHUB_API_BASE_URL=http://localhost:57877/github/api GITHUB_TOKEN=mock just dev
+```
+
+Branches appear after Droner polls them. Select a branch, explicitly create/edit
+its simulated branch or PR documents, and **Save repository**. Droner observes
+changes on subsequent polls. The UI also controls reviews, CI statuses/checks,
+HTTP failures, rate limits, delays, and disconnects, and displays request history.
+The mock accepts any token; restarting the debugger clears its state.
+
+See [simulator API and document examples](pkgs/droner/dronerd/githubmock/README.md)
+for programmatic control and details.
 
 ## Acknowledgements
 

@@ -114,7 +114,7 @@ func newEventSourcedCreateSessionTestServer(t *testing.T) (*Server, *db.Queries,
 		BackendStore: store,
 	}}
 
-	events := sessionevents.New(sessionsLog, server.Base.Sessions, eventLogs.SessionResetter(), server.Base.Logger, server.Base.Config, server.Base.BackendStore)
+	events := sessionevents.New(sessionsLog, server.Base.Sessions, server.Base.PRSnapshots, eventLogs.SessionResetter(), server.Base.Logger, server.Base.Config, server.Base.BackendStore)
 	server.events = events
 
 	ctx, cancel := context.WithCancel(context.Background())

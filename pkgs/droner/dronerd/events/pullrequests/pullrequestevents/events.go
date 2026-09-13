@@ -35,6 +35,11 @@ type sessionPRLinkedPayload struct {
 	LinkedAt   time.Time `json:"linkedAt"`
 }
 
+type sessionPRUpdatedPayload struct {
+	PRStreamID string    `json:"prStreamId"`
+	ObservedAt time.Time `json:"observedAt"`
+}
+
 type sessionPRStateChangedPayload struct {
 	PRStreamID string    `json:"prStreamId"`
 	PRNumber   int       `json:"prNumber"`

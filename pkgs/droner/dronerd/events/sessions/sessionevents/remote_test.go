@@ -13,6 +13,7 @@ import (
 	coredb "github.com/Oudwins/droner/pkgs/droner/dronerd/db"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventlogs"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/pullrequests/pullrequestevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/sessionslog"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/backends"
@@ -94,7 +95,7 @@ func (b *remoteTestBackend) HydrateCalls() int {
 	return b.hydrateCalls
 }
 
-func newRemoteTestSystem(t *testing.T) (*System, *remoteTestBackend, string, context.CancelFunc) {
+func newRemoteTestSystem(t *testing.T, configure ...func(*conf.Config)) (*System, *remoteTestBackend, string, context.CancelFunc) {
 	t.Helper()
 
 	dataDir := t.TempDir()
@@ -118,6 +119,9 @@ func newRemoteTestSystem(t *testing.T) (*System, *remoteTestBackend, string, con
 		},
 	}
 
+	for _, apply := range configure {
+		apply(config)
+	}
 	store := backends.NewStore(config)
 	backend := &remoteTestBackend{worktreeRoot: worktreeDir}
 	store.Register(backend)
@@ -138,7 +142,7 @@ func newRemoteTestSystem(t *testing.T) (*System, *remoteTestBackend, string, con
 		_ = db.Close()
 		t.Fatalf("Sessions log: %v", err)
 	}
-	system := New(sessionsLog, NewSQLiteProjectionStore(queries), eventLogs.SessionResetter(), slog.New(slog.NewJSONHandler(io.Discard, nil)), config, store)
+	system := New(sessionsLog, NewSQLiteProjectionStore(queries), pullrequestevents.NewSQLitePullRequestSnapshotStore(queries), eventLogs.SessionResetter(), slog.New(slog.NewJSONHandler(io.Discard, nil)), config, store)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	system.Start(ctx)

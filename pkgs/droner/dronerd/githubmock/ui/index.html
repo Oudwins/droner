@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GitHub lab · Droner</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="identity">
+        <span class="mark" aria-hidden="true">⌘</span>
+        <div>
+          <span class="eyebrow">DRONER / DEVELOPMENT TOOLS</span>
+          <h1>GitHub lab<span class="dot">.</span></h1>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="live"><span></span> IN MEMORY</span
+        ><a href="/">Event debugger ↗</a
+        ><button id="reset" class="danger">Reset lab</button>
+      </div>
+    </header>
+    <section class="connection">
+      <span class="eyebrow">POINT DRONER HERE</span><code id="endpoint"></code
+      ><span class="muted">Any token accepted · state clears on restart</span>
+    </section>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div class="layout">
+      <aside>
+        <div class="section-heading">
+          <h2>Observed branches</h2>
+          <span id="target-count" class="count">0</span>
+        </div>
+        <p class="muted small">
+          Discovered from incoming polls. Nothing is created automatically.
+        </p>
+        <input
+          id="filter"
+          type="search"
+          placeholder="Filter repository or branch…"
+          aria-label="Filter observed branches"
+        />
+        <div id="targets" class="targets"></div>
+        <footer class="sidebar-footer">
+          <span id="connection-state">Connecting…</span><br />Discovery &
+          traffic refresh every 3s.
+        </footer>
+      </aside>
+      <main>
+        <nav class="tabs" aria-label="Lab sections">
+          <button class="active" data-tab="workspace" aria-pressed="true">
+            01 <span>Workspace</span>
+          </button>
+          <button data-tab="faults" aria-pressed="false">
+            02 <span>Fault rules</span>
+          </button>
+          <button data-tab="traffic" aria-pressed="false">
+            03 <span>Request journal</span>
+          </button>
+        </nav>
+        <section id="workspace" class="tab-panel">
+          <div id="welcome" class="empty hero">
+            <span class="eyebrow">WAITING FOR A TARGET</span>
+            <h2>Real polls.<br />Your responses.</h2>
+            <p>
+              Select a discovered branch to create a simulated branch or PR.<br />Until
+              then, branch references return 404 and PR lists return [].
+            </p>
+            <pre id="setup"></pre>
+          </div>
+          <div id="editor" hidden>
+            <div class="workspace-heading">
+              <div>
+                <span id="repo-label" class="eyebrow"></span>
+                <h2 id="branch-label"></h2>
+              </div>
+              <div class="actions">
+                <span id="dirty" class="muted small">Saved</span
+                ><button id="reload">Reload</button
+                ><button id="save" class="primary">Save repository</button>
+              </div>
+            </div>
+            <p class="muted small">
+              Edits stay local until saved. Droner sees saved responses on its
+              next ordinary poll.
+            </p>
+            <div class="branch-bar">
+              <label
+                >Branch reference
+                <select id="branch-exists">
+                  <option value="unset">Unconfigured → 404</option>
+                  <option value="true">Exists → 200</option>
+                  <option value="false">Missing → 404</option>
+                </select></label
+              ><button id="forget" class="quiet">Forget discovery</button>
+            </div>
+            <div class="section-heading">
+              <h3>Pull requests</h3>
+              <div class="actions">
+                <select
+                  id="pull-select"
+                  aria-label="Select pull request"
+                ></select
+                ><button id="new-pull">+ Create PR…</button>
+              </div>
+            </div>
+            <form id="create-form" class="panel" hidden>
+              <h3>Create a pull request</h3>
+              <p class="muted small">
+                Adds a document to your draft. Nothing is sent until you save
+                the repository.
+              </p>
+              <div class="fields">
+                <label
+                  >Number<input
+                    id="new-number"
+                    type="number"
+                    min="1"
+                    required /></label
+                ><label>Title<input id="new-title" required /></label
+                ><label>Head SHA<input id="new-sha" required /></label
+                ><label
+                  >Base branch<input id="new-base" value="main" required
+                /></label>
+              </div>
+              <div class="actions">
+                <button type="submit" class="primary">Add to draft</button
+                ><button type="button" id="cancel-create">Cancel</button>
+              </div>
+            </form>
+            <div id="no-pull" class="empty compact">
+              No PR documents for this branch. Use “Create PR” to add one.
+            </div>
+            <div id="pull-editor" hidden>
+              <div class="panel">
+                <div class="section-heading">
+                  <h3>PR document <span id="pr-badge" class="badge"></span></h3>
+                  <div class="actions">
+                    <button data-pr-action="open">Reopen</button
+                    ><button data-pr-action="close">Close</button
+                    ><button data-pr-action="merge" class="accent">Merge</button
+                    ><button id="remove-pull" class="danger">Remove</button>
+                  </div>
+                </div>
+                <div class="fields">
+                  <label class="wide">Title<input id="pr-title" /></label>
+                  <label
+                    >State<select id="pr-state">
+                      <option>open</option>
+                      <option>closed</option>
+                    </select></label
+                  >
+                  <label
+                    >Stage<select id="pr-draft">
+                      <option value="false">Ready for review</option>
+                      <option value="true">Draft</option>
+                    </select></label
+                  >
+                  <label>Head branch<input id="pr-head" /></label
+                  ><label>Base branch<input id="pr-base" /></label>
+                  <label>Head SHA<input id="pr-sha" /></label
+                  ><label
+                    >Mergeable<select id="pr-mergeable">
+                      <option value="null">Unknown</option>
+                      <option value="true">Yes</option>
+                      <option value="false">No</option>
+                    </select></label
+                  >
+                  <label
+                    >Mergeable state<input
+                      id="pr-mergeable-state"
+                      placeholder="clean, dirty, blocked…" /></label
+                  ><label>PR URL<input id="pr-url" /></label>
+                  <label
+                    >Requested reviewers<input
+                      id="pr-reviewers"
+                      placeholder="alice, bob" /></label
+                  ><label
+                    >Requested teams<input
+                      id="pr-teams"
+                      placeholder="platform, frontend"
+                  /></label>
+                </div>
+              </div>
+              <div class="document-grid">
+                <section class="panel">
+                  <div class="section-heading">
+                    <h3>Reviews</h3>
+                    <span class="eyebrow">PR SCOPED</span>
+                  </div>
+                  <div class="actions">
+                    <input
+                      id="review-login"
+                      placeholder="Reviewer login"
+                      aria-label="Reviewer login"
+                    /><select id="review-state" aria-label="Review state">
+                      <option>APPROVED</option>
+                      <option>CHANGES_REQUESTED</option>
+                      <option>COMMENTED</option>
+                      <option>DISMISSED</option>
+                      <option>PENDING</option></select
+                    ><button id="add-review">+ Add</button>
+                  </div>
+                  <textarea
+                    id="reviews-json"
+                    class="json medium"
+                    spellcheck="false"
+                    aria-label="Reviews JSON"
+                  ></textarea>
+                </section>
+                <section class="panel">
+                  <div class="section-heading">
+                    <h3>Commit statuses</h3>
+                    <span class="eyebrow">SHA SCOPED</span>
+                  </div>
+                  <div class="actions">
+                    <button data-status="pending">Pending</button
+                    ><button data-status="success">Passing</button
+                    ><button data-status="failure">Failing</button>
+                  </div>
+                  <p class="muted small">
+                    Presets update existing contexts, or add a CI context.
+                  </p>
+                  <textarea
+                    id="status-json"
+                    class="json medium"
+                    spellcheck="false"
+                    aria-label="Combined status JSON"
+                  ></textarea>
+                </section>
+                <section class="panel">
+                  <div class="section-heading">
+                    <h3>Check runs</h3>
+                    <span class="eyebrow">SHA SCOPED</span>
+                  </div>
+                  <div class="actions">
+                    <input
+                      id="check-name"
+                      placeholder="Check name"
+                      aria-label="Check name"
+                    /><select id="check-result" aria-label="Check result">
+                      <option value="pending">pending</option>
+                      <option>success</option>
+                      <option>failure</option>
+                      <option>neutral</option>
+                      <option>cancelled</option>
+                      <option>skipped</option>
+                      <option>timed_out</option>
+                      <option>action_required</option></select
+                    ><button id="add-check">+ Set</button>
+                  </div>
+                  <textarea
+                    id="checks-json"
+                    class="json medium"
+                    spellcheck="false"
+                    aria-label="Check runs JSON"
+                  ></textarea>
+                </section>
+              </div>
+            </div>
+            <details id="raw-section" class="panel">
+              <summary>
+                Repository JSON
+                <span class="muted">/ complete source document</span>
+              </summary>
+              <p class="muted small">
+                All fields are editable. Unknown PR fields are preserved. Click
+                “Update controls” after editing to refresh the forms above.
+              </p>
+              <textarea
+                id="repo-json"
+                class="json large"
+                spellcheck="false"
+                aria-label="Repository JSON"
+              ></textarea
+              ><button id="apply-json">Update controls</button>
+            </details>
+          </div>
+        </section>
+        <section id="faults" class="tab-panel" hidden>
+          <div class="workspace-heading">
+            <div>
+              <span class="eyebrow">TRANSPORT CONTROLS</span>
+              <h2>Make it misbehave.</h2>
+            </div>
+            <button id="save-faults" class="primary">Save fault rules</button>
+          </div>
+          <p class="muted">
+            First matching rule wins. Paths are decoded GitHub paths, without
+            the <code>/api</code> prefix. Rules affect only GitHub requests.
+          </p>
+          <form id="fault-form" class="panel">
+            <div class="fields">
+              <label class="wide"
+                >Path · blank matches all<input
+                  id="fault-path"
+                  placeholder="/repos/owner/repo/git/ref/heads/feature/foo" /></label
+              ><label
+                >HTTP status · 0 keeps original<input
+                  id="fault-status"
+                  type="number"
+                  min="0"
+                  max="599"
+                  value="500"
+                  required /></label
+              ><label
+                >Delay (ms)<input
+                  id="fault-delay"
+                  type="number"
+                  min="0"
+                  max="600000"
+                  value="0"
+                  required /></label
+              ><label
+                >Next N matches · blank is persistent<input
+                  id="fault-times"
+                  type="number"
+                  min="1"
+                  placeholder="Persistent" /></label
+              ><label class="check"
+                ><input id="fault-drop" type="checkbox" /> Disconnect without a
+                response</label
+              >
+            </div>
+            <div class="document-grid">
+              <label
+                >Response headers JSON<textarea
+                  id="fault-headers"
+                  class="json short"
+                  spellcheck="false"
+                >
+{}</textarea
+                ></label
+              ><label
+                >Query filter JSON<textarea
+                  id="fault-query"
+                  class="json short"
+                  spellcheck="false"
+                >
+{}</textarea
+                >
+              </label>
+            </div>
+            <label class="check"
+              ><input id="fault-override" type="checkbox" /> Override body (may
+              contain malformed JSON)</label
+            ><textarea
+              id="fault-body"
+              class="json short"
+              spellcheck="false"
+              aria-label="Fault response body"
+              placeholder='{"message":"API rate limit exceeded"}'
+            ></textarea>
+            <button type="submit">+ Add rule to draft</button>
+          </form>
+          <section class="panel">
+            <div class="section-heading">
+              <h3>Rules JSON</h3>
+              <div class="actions">
+                <span id="fault-dirty" class="muted small"></span
+                ><button id="reload-faults">Reload live rules</button
+                ><button id="clear-faults">Clear draft</button>
+              </div>
+            </div>
+            <p class="muted small">
+              Edit or remove rules here. <code>remaining: null</code> is
+              persistent; <code>0</code> is exhausted. A blank path matches
+              every endpoint.
+            </p>
+            <textarea
+              id="faults-json"
+              class="json large"
+              spellcheck="false"
+              aria-label="Fault rules JSON"
+            >
+[]</textarea
+            >
+          </section>
+        </section>
+        <section id="traffic" class="tab-panel" hidden>
+          <div class="workspace-heading">
+            <div>
+              <span class="eyebrow">LAST 200 REQUESTS</span>
+              <h2>On the wire.</h2>
+            </div>
+            <span id="request-count" class="count">0</span>
+          </div>
+          <p class="muted">
+            Responses served by the simulator, not confirmation that Droner
+            applied them. Bodies are capped at 64 KiB in this journal.
+          </p>
+          <div id="requests"></div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

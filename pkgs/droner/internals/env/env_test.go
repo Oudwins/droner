@@ -22,6 +22,9 @@ func TestEnvDefaults(t *testing.T) {
 	if got.GITHUB_TOKEN != "" {
 		t.Fatalf("expected empty github token, got %q", got.GITHUB_TOKEN)
 	}
+	if got.GITHUB_API_BASE_URL != "https://api.github.com" {
+		t.Fatalf("unexpected GitHub endpoint: %q", got.GITHUB_API_BASE_URL)
+	}
 	if got.DATA_DIR != filepath.Join(got.HOME, ".droner") {
 		t.Fatalf("expected default data dir %q, got %q", filepath.Join(got.HOME, ".droner"), got.DATA_DIR)
 	}
@@ -30,6 +33,15 @@ func TestEnvDefaults(t *testing.T) {
 	}
 	if got.LOG_LEVEL != LogLevelDebug {
 		t.Fatalf("expected default log level %q, got %q", LogLevelDebug, got.LOG_LEVEL)
+	}
+}
+
+func TestEnvOverridesGitHubEndpoint(t *testing.T) {
+	t.Setenv("DRONERD_GITHUB_API_BASE_URL", "http://localhost:57877/github/api")
+	env = nil
+	t.Cleanup(func() { env = nil })
+	if got := Get().GITHUB_API_BASE_URL; got != "http://localhost:57877/github/api" {
+		t.Fatalf("unexpected GitHub endpoint: %q", got)
 	}
 }
 

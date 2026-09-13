@@ -10,11 +10,13 @@
 - Go module lives in `pkgs/droner` (module name `droner`, Go 1.22).
 - Server entry points live under `pkgs/droner/dronerd/cmd`: dronerd startup code is shared in `cmd/cmd.go`, the dronerd binary is in `cmd/dronerd`, and the event debug command plus its helpers live in `cmd/eventdebug`.
 - The reusable event debug server package now lives in `pkgs/droner/dronerd/eventdebug`; `cmd/eventdebug` is the standalone wrapper and the bundled CLI entrypoint is `droner debugger`.
+- The debugger mounts an independent memory-only GitHub simulator at `/github/`, implemented in `dronerd/githubmock` with embedded vanilla UI assets. Its `/api` routes emulate Droner's GitHub reads; `/control` edits JSON documents/faults. Set `DRONERD_GITHUB_API_BASE_URL=http://localhost:57877/github/api` and any nonempty `GITHUB_TOKEN` to use it. See the package README for the control API.
 - Dronerd's SQLite package and `sqlc` output live under `pkgs/droner/dronerd/db`, with queries in `db/queries` and Goose migrations in `db/migrations`.
 - CLI entry point: `pkgs/droner/droner/cli.go`.
 - Shared cross-package helpers live under `pkgs/droner/internals/...`; dronerd-only helpers now live under `pkgs/droner/dronerd/internals/...`.
 - Shared event log abstraction lives in `pkgs/droner/internals/eventlog`; dronerd's SQLite backend and queries live under `pkgs/droner/dronerd/events/backend/sqlite3`.
 - The canonical hydrated session state and its naming derivation live in `pkgs/droner/dronerd/events/sessions`: enrichment preserves the git branch and derives the persisted tmux session name and worktree path once, and backends receive that state directly.
+- Idle-session conflict rebasing is configured by `sessions.autoRebase` (enabled by default, `origin/main`, push opt-in). Session events retain the linked `PRStreamID` and rebase attempts; `session_rebase_process` reads the existing PR snapshot store for mergeability, reviews, and CI. `session.pr.updated` carries only a PR reference and observation time. Git and harness execution go through `backends.SessionRebaser`; attempts are deduplicated by PR number/head SHA/base ref/base SHA.
 - SDK package lives under `pkgs/droner/sdk`.
 - HTTP server code lives in `pkgs/droner/dronerd/server`.
 - Dronerd-owned helper packages such as backends, remote integration, repo/session id helpers, and assertions live under `pkgs/droner/dronerd/internals`.
@@ -53,6 +55,13 @@
 - Run a single subtest:
   `cd pkgs/droner && go test ./... -run ^TestName$/^SubtestName$ -count=1`.
 - Use `-count=1` when you need to bypass cached results.
+
+### Live GitHub E2E sandbox
+- Repository: `git@github.com:Oudwins/droner-e2e.git`; use a temporary clone such as `/tmp/droner-e2e`, which can be reused across test runs. See its README for testing steps.
+- `fixture.txt` must contain exactly `pass` plus a newline. Its `Fixture` Actions workflow runs on PRs and pushes to `main`; change the fixture to `fail` to test failing CI, and restore it before merging.
+- Use unique branches such as `e2e/<run-id>/<scenario>` for PR discovery, CI status, close/merge, and branch-deletion scenarios. Wait for Droner to observe each transition with a deadline, then clean up the run's PRs and branches.
+- Live runs need real GitHub API access (`GITHUB_TOKEN` or `gh auth token`), an isolated Droner data directory and port, and no simulator API URL override. Cross-repository CI needs a token scoped to the sandbox; this repo's built-in Actions token cannot access it.
+- The sandbox is initialized; an automated live E2E runner is not implemented yet. Keep runner code and assertions in this Droner repo, using a temporary sandbox clone.
 
 ## Lint and formatting
 - Format files: `gofmt -w <files>`.

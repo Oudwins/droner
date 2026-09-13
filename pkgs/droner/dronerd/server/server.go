@@ -35,7 +35,7 @@ func New() *Server {
 	return &Server{
 		Base:     base,
 		canceler: func() {},
-		events:   sessionevents.New(sessionsLog, base.Sessions, base.EventLogs.SessionResetter(), base.Logger, base.Config, base.BackendStore),
+		events:   sessionevents.New(sessionsLog, base.Sessions, base.PRSnapshots, base.EventLogs.SessionResetter(), base.Logger, base.Config, base.BackendStore),
 		prs:      pullrequestevents.New(pullRequestsLog, sessionsLog, base.PRSessions, base.PRSnapshots, base.Logger),
 		hooks:    hooks.New(sessionsLog, pullRequestsLog, base.Hooks, base.Logger),
 	}

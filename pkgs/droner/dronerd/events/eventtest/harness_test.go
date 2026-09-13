@@ -90,7 +90,7 @@ func NewHarness(t testing.TB, opts Options) *Harness {
 		PRSessions:      prSessions,
 		PRSnapshots:     prSnapshots,
 	}
-	h.SessionEvents = sessionevents.New(sessionsLog, sessionStore, logs.SessionResetter(), logger, config, backendStore)
+	h.SessionEvents = sessionevents.New(sessionsLog, sessionStore, prSnapshots, logs.SessionResetter(), logger, config, backendStore)
 	h.PullRequests = pullrequestevents.New(pullRequestsLog, sessionsLog, prSessions, prSnapshots, logger)
 	var cancel context.CancelFunc
 	if opts.Start {

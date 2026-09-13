@@ -181,11 +181,18 @@ func (s *System) ingestObserved(ctx context.Context, sessionStreamID string, sna
 	if err != nil {
 		return err
 	}
+	linked, err := s.sessionLinkedToPR(ctx, sessionStreamID, streamID)
+	if err != nil {
+		return err
+	}
 	changes := []PRFieldChange{}
 	kind := "initial"
 	if found {
 		changes = diffPullRequestSnapshots(oldSnapshot, snapshot)
 		if len(changes) == 0 {
+			if !linked {
+				return s.appendSessionSummaryEvents(ctx, sessionStreamID, streamID, oldSnapshot, snapshot, false, observedAt)
+			}
 			return nil
 		}
 		kind = "delta"
@@ -200,7 +207,25 @@ func (s *System) ingestObserved(ctx context.Context, sessionStreamID string, sna
 	if err := s.appendPRLog(ctx, streamID, eventtypes.PRObserved, payload, "", streamID); err != nil {
 		return err
 	}
-	return s.appendSessionSummaryEvents(ctx, sessionStreamID, streamID, oldSnapshot, snapshot, found, observedAt)
+	return s.appendSessionSummaryEvents(ctx, sessionStreamID, streamID, oldSnapshot, snapshot, found && linked, observedAt)
+}
+
+func (s *System) sessionLinkedToPR(ctx context.Context, sessionStreamID, prStreamID string) (bool, error) {
+	events, err := s.sessionLog.LoadStream(ctx, eventlog.StreamID(sessionStreamID), eventlog.LoadStreamOptions{})
+	if err != nil {
+		return false, err
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type != eventtypes.SessionPRLinked {
+			continue
+		}
+		var payload sessionPRLinkedPayload
+		if err := json.Unmarshal(events[i].Payload, &payload); err != nil {
+			return false, err
+		}
+		return payload.PRStreamID == prStreamID, nil
+	}
+	return false, nil
 }
 
 func (s *System) appendTerminalPREvent(ctx context.Context, event remote.BranchEvent) error {
@@ -248,6 +273,11 @@ func (s *System) appendSessionSummaryEvents(ctx context.Context, sessionStreamID
 		}
 		pending = append(pending, evt)
 	}
+	evt, err := marshalPendingEvent(sessionStreamID, eventtypes.SessionPRUpdated, sessionPRUpdatedPayload{PRStreamID: prStreamID, ObservedAt: observedAt.UTC()}, "", sessionStreamID)
+	if err != nil {
+		return err
+	}
+	pending = append(pending, evt)
 	for _, evt := range pending {
 		if _, err := s.sessionLog.Append(ctx, evt); err != nil {
 			return err
@@ -290,6 +320,7 @@ func diffPullRequestSnapshots(oldSnapshot, newSnapshot remote.PullRequestSnapsho
 	appendChange("head_ref", oldSnapshot.HeadRef, newSnapshot.HeadRef)
 	appendChange("head_sha", oldSnapshot.HeadSHA, newSnapshot.HeadSHA)
 	appendChange("base_ref", oldSnapshot.BaseRef, newSnapshot.BaseRef)
+	appendChange("base_sha", oldSnapshot.BaseSHA, newSnapshot.BaseSHA)
 	appendChange("mergeable", oldSnapshot.Mergeable, newSnapshot.Mergeable)
 	appendChange("mergeable_state", oldSnapshot.MergeableState, newSnapshot.MergeableState)
 	appendChange("requested_reviewers", oldSnapshot.RequestedReviewers, newSnapshot.RequestedReviewers)
