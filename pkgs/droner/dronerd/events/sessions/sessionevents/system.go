@@ -39,6 +39,7 @@ var (
 type System struct {
 	log            eventlog.EventLog
 	projections    ProjectionStore
+	pullRequests   PullRequestReader
 	resetter       SessionResetter
 	logger         *slog.Logger
 	config         *conf.Config
@@ -85,8 +86,8 @@ type ListItem struct {
 	State           sessions.PublicState
 }
 
-func New(log eventlog.EventLog, projections ProjectionStore, resetter SessionResetter, logger *slog.Logger, config *conf.Config, backendStore *backends.Store) *System {
-	return &System{log: log, projections: projections, resetter: resetter, logger: logger, config: config, backends: backendStore, runAgentEvents: agentevents.RunOpenCode, agentStates: map[string]agentevents.State{}}
+func New(log eventlog.EventLog, projections ProjectionStore, pullRequests PullRequestReader, resetter SessionResetter, logger *slog.Logger, config *conf.Config, backendStore *backends.Store) *System {
+	return &System{log: log, projections: projections, pullRequests: pullRequests, resetter: resetter, logger: logger, config: config, backends: backendStore, runAgentEvents: agentevents.RunOpenCode, agentStates: map[string]agentevents.State{}}
 }
 
 func (s *System) Close() error {
@@ -101,7 +102,7 @@ func (s *System) Start(ctx context.Context) {
 		go s.runSubscription(ctx, consumerRebaseProcess, eventlog.Subscription{
 			ID: eventlog.SubscriberID(consumerRebaseProcess),
 			Filter: func(evt eventlog.Envelope) bool {
-				return evt.Type == eventtypes.SessionPRMergeabilityChanged || evt.Type == eventtypes.SessionAgentIdle || evt.Type == eventtypes.SessionReady
+				return evt.Type == eventtypes.SessionPRUpdated || evt.Type == eventtypes.SessionAgentIdle || evt.Type == eventtypes.SessionReady
 			},
 			Handle: s.handleAutoRebase,
 		})

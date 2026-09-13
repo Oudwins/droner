@@ -16,7 +16,7 @@
 - Shared cross-package helpers live under `pkgs/droner/internals/...`; dronerd-only helpers now live under `pkgs/droner/dronerd/internals/...`.
 - Shared event log abstraction lives in `pkgs/droner/internals/eventlog`; dronerd's SQLite backend and queries live under `pkgs/droner/dronerd/events/backend/sqlite3`.
 - The canonical hydrated session state and its naming derivation live in `pkgs/droner/dronerd/events/sessions`: enrichment preserves the git branch and derives the persisted tmux session name and worktree path once, and backends receive that state directly.
-- Idle-session conflict rebasing is configured by `sessions.autoRebase` (enabled by default, `origin/main`, push opt-in). PR mergeability and rebase attempt keys are reconstructed from session events; the `session_rebase_process` consumer coordinates Git and the existing harness through `backends.SessionRebaser`. Attempts are deduplicated by PR number/head SHA/base ref/base SHA.
+- Idle-session conflict rebasing is configured by `sessions.autoRebase` (enabled by default, `origin/main`, push opt-in). Session events retain the linked `PRStreamID` and rebase attempts; `session_rebase_process` reads the existing PR snapshot store for mergeability, reviews, and CI. `session.pr.updated` carries only a PR reference and observation time. Git and harness execution go through `backends.SessionRebaser`; attempts are deduplicated by PR number/head SHA/base ref/base SHA.
 - SDK package lives under `pkgs/droner/sdk`.
 - HTTP server code lives in `pkgs/droner/dronerd/server`.
 - Dronerd-owned helper packages such as backends, remote integration, repo/session id helpers, and assertions live under `pkgs/droner/dronerd/internals`.

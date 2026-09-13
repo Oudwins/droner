@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
-	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/remote"
 	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 )
@@ -182,11 +181,18 @@ func (s *System) ingestObserved(ctx context.Context, sessionStreamID string, sna
 	if err != nil {
 		return err
 	}
+	linked, err := s.sessionLinkedToPR(ctx, sessionStreamID, streamID)
+	if err != nil {
+		return err
+	}
 	changes := []PRFieldChange{}
 	kind := "initial"
 	if found {
 		changes = diffPullRequestSnapshots(oldSnapshot, snapshot)
 		if len(changes) == 0 {
+			if !linked {
+				return s.appendSessionSummaryEvents(ctx, sessionStreamID, streamID, oldSnapshot, snapshot, false, observedAt)
+			}
 			return nil
 		}
 		kind = "delta"
@@ -201,7 +207,25 @@ func (s *System) ingestObserved(ctx context.Context, sessionStreamID string, sna
 	if err := s.appendPRLog(ctx, streamID, eventtypes.PRObserved, payload, "", streamID); err != nil {
 		return err
 	}
-	return s.appendSessionSummaryEvents(ctx, sessionStreamID, streamID, oldSnapshot, snapshot, found, observedAt)
+	return s.appendSessionSummaryEvents(ctx, sessionStreamID, streamID, oldSnapshot, snapshot, found && linked, observedAt)
+}
+
+func (s *System) sessionLinkedToPR(ctx context.Context, sessionStreamID, prStreamID string) (bool, error) {
+	events, err := s.sessionLog.LoadStream(ctx, eventlog.StreamID(sessionStreamID), eventlog.LoadStreamOptions{})
+	if err != nil {
+		return false, err
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type != eventtypes.SessionPRLinked {
+			continue
+		}
+		var payload sessionPRLinkedPayload
+		if err := json.Unmarshal(events[i].Payload, &payload); err != nil {
+			return false, err
+		}
+		return payload.PRStreamID == prStreamID, nil
+	}
+	return false, nil
 }
 
 func (s *System) appendTerminalPREvent(ctx context.Context, event remote.BranchEvent) error {
@@ -249,14 +273,11 @@ func (s *System) appendSessionSummaryEvents(ctx context.Context, sessionStreamID
 		}
 		pending = append(pending, evt)
 	}
-	mergeability := sessionPRMergeability(newSnapshot)
-	if !found || sessionPRMergeability(oldSnapshot) != mergeability {
-		evt, err := marshalPendingEvent(sessionStreamID, eventtypes.SessionPRMergeabilityChanged, mergeability, "", sessionStreamID)
-		if err != nil {
-			return err
-		}
-		pending = append(pending, evt)
+	evt, err := marshalPendingEvent(sessionStreamID, eventtypes.SessionPRUpdated, sessionPRUpdatedPayload{PRStreamID: prStreamID, ObservedAt: observedAt.UTC()}, "", sessionStreamID)
+	if err != nil {
+		return err
 	}
+	pending = append(pending, evt)
 	for _, evt := range pending {
 		if _, err := s.sessionLog.Append(ctx, evt); err != nil {
 			return err
@@ -328,18 +349,6 @@ func sessionPRState(snapshot remote.PullRequestSnapshot) string {
 		return "in_review"
 	}
 	return "open"
-}
-
-func sessionPRMergeability(snapshot remote.PullRequestSnapshot) sessions.PRMergeability {
-	return sessions.PRMergeability{
-		Number:    snapshot.Number,
-		HeadSHA:   snapshot.HeadSHA,
-		BaseRef:   snapshot.BaseRef,
-		BaseSHA:   snapshot.BaseSHA,
-		Conflicts: snapshot.MergeableState == "dirty" || (snapshot.Mergeable != nil && !*snapshot.Mergeable),
-		Draft:     snapshot.Draft,
-		Open:      snapshot.State == "open" && snapshot.ClosedAt == nil && snapshot.MergedAt == nil,
-	}
 }
 
 func remoteSubscriptionKey(remoteURL, branch string) string {

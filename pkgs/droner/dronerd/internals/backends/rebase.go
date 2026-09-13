@@ -14,12 +14,12 @@ import (
 )
 
 type SessionRebaser interface {
-	RebaseSession(context.Context, sessions.State, conf.AutoRebaseConfig) (bool, error)
+	RebaseSession(context.Context, sessions.State, conf.AutoRebaseConfig, string) (bool, error)
 	ResumeAgent(context.Context, sessions.State, AgentConfig) error
 }
 
 // RebaseSession leaves a conflicting rebase in place for the resolver.
-func (l LocalBackend) RebaseSession(ctx context.Context, session sessions.State, config conf.AutoRebaseConfig) (bool, error) {
+func (l LocalBackend) RebaseSession(ctx context.Context, session sessions.State, config conf.AutoRebaseConfig, expectedHeadSHA string) (bool, error) {
 	git := func(args ...string) (string, error) {
 		command := exec.CommandContext(ctx, "git", args...)
 		command.Dir = session.WorktreePath
@@ -88,7 +88,7 @@ func (l LocalBackend) RebaseSession(ctx context.Context, session sessions.State,
 		return false, err
 	}
 	if config.Push {
-		_, err = git("push", "--force-with-lease=refs/heads/"+session.Branch+":"+session.PRMergeability.HeadSHA, "--", config.Remote, "HEAD:refs/heads/"+session.Branch)
+		_, err = git("push", "--force-with-lease=refs/heads/"+session.Branch+":"+expectedHeadSHA, "--", config.Remote, "HEAD:refs/heads/"+session.Branch)
 	}
 	return false, err
 }

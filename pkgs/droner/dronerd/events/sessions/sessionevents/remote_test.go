@@ -13,6 +13,7 @@ import (
 	coredb "github.com/Oudwins/droner/pkgs/droner/dronerd/db"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventlogs"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/pullrequests/pullrequestevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/sessionslog"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/backends"
@@ -141,7 +142,7 @@ func newRemoteTestSystem(t *testing.T, configure ...func(*conf.Config)) (*System
 		_ = db.Close()
 		t.Fatalf("Sessions log: %v", err)
 	}
-	system := New(sessionsLog, NewSQLiteProjectionStore(queries), eventLogs.SessionResetter(), slog.New(slog.NewJSONHandler(io.Discard, nil)), config, store)
+	system := New(sessionsLog, NewSQLiteProjectionStore(queries), pullrequestevents.NewSQLitePullRequestSnapshotStore(queries), eventLogs.SessionResetter(), slog.New(slog.NewJSONHandler(io.Discard, nil)), config, store)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	system.Start(ctx)

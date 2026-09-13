@@ -27,7 +27,7 @@ const (
 	SessionPRCIStateChanged               = eventlog.EventType("session.pr.ci_state_changed")
 	SessionPRClosed                       = eventlog.EventType("session.pr.closed")
 	SessionPRMerged                       = eventlog.EventType("session.pr.merged")
-	SessionPRMergeabilityChanged          = eventlog.EventType("session.pr.mergeability_changed")
+	SessionPRUpdated                      = eventlog.EventType("session.pr.updated")
 	SessionRebaseStarted                  = eventlog.EventType("session.rebase.started")
 	SessionRebaseFinished                 = eventlog.EventType("session.rebase.finished")
 	SessionRebaseFailed                   = eventlog.EventType("session.rebase.failed")

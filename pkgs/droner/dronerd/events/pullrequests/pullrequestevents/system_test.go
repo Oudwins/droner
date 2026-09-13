@@ -3,13 +3,13 @@ package pullrequestevents
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
 	coredb "github.com/Oudwins/droner/pkgs/droner/dronerd/db"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventlogs"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
-	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/remote"
 	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 )
@@ -44,7 +44,7 @@ func TestIngestObservedWritesInitialSnapshotAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStream session: %v", err)
 	}
-	want := []eventlog.EventType{eventtypes.SessionPRLinked, eventtypes.SessionPRStateChanged, eventtypes.SessionPRCIStateChanged, eventtypes.SessionPRMergeabilityChanged}
+	want := []eventlog.EventType{eventtypes.SessionPRLinked, eventtypes.SessionPRStateChanged, eventtypes.SessionPRCIStateChanged, eventtypes.SessionPRUpdated}
 	if len(sessionEvents) != len(want) {
 		t.Fatalf("expected %d session events, got %d", len(want), len(sessionEvents))
 	}
@@ -76,7 +76,7 @@ func TestIngestObservedSkipsUnchangedSnapshot(t *testing.T) {
 	}
 }
 
-func TestMergeabilitySummaryTracksRevisionsAndIgnoresCIChanges(t *testing.T) {
+func TestPRUpdatesReferencePersistedSnapshot(t *testing.T) {
 	system := newTestSystem(t)
 	ctx := context.Background()
 	snapshot := testSnapshot("pending")
@@ -85,6 +85,10 @@ func TestMergeabilitySummaryTracksRevisionsAndIgnoresCIChanges(t *testing.T) {
 		t.Helper()
 		if err := system.ingestObserved(ctx, "session-1", snapshot, time.Now()); err != nil {
 			t.Fatal(err)
+		}
+		stored, found, err := system.snapshots.Load(ctx, "github:owner/repo#42")
+		if err != nil || !found || !reflect.DeepEqual(stored, snapshot) {
+			t.Fatalf("snapshot: %+v, found=%v, err=%v", stored, found, err)
 		}
 	}
 	observe() // Unknown mergeability must not be treated as conflicts.
@@ -100,19 +104,101 @@ func TestMergeabilitySummaryTracksRevisionsAndIgnoresCIChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var summaries []sessions.PRMergeability
+	updates := 0
 	for _, evt := range events {
-		if evt.Type != eventtypes.SessionPRMergeabilityChanged {
+		if evt.Type != eventtypes.SessionPRUpdated {
 			continue
 		}
-		var summary sessions.PRMergeability
-		if err := json.Unmarshal(evt.Payload, &summary); err != nil {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		summaries = append(summaries, summary)
+		if len(payload) != 2 || string(payload["prStreamId"]) != `"github:owner/repo#42"` || payload["observedAt"] == nil {
+			t.Fatalf("update should contain only the PR reference and observation time: %s", evt.Payload)
+		}
+		updates++
 	}
-	if len(summaries) != 4 || summaries[0].Conflicts || !summaries[1].Conflicts || summaries[2].BaseSHA != "base2" || summaries[3].Open {
-		t.Fatalf("summaries: %+v", summaries)
+	if updates != 5 {
+		t.Fatalf("updates=%d, want 5", updates)
+	}
+}
+
+func TestPRSnapshotPreservesNullableMergeability(t *testing.T) {
+	system := newTestSystem(t)
+	ctx := context.Background()
+	for _, value := range []string{"null", "false", "true"} {
+		snapshot := testSnapshot("passing")
+		if err := json.Unmarshal([]byte(value), &snapshot.Mergeable); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			// Reallocate the pointer to check that identical values don't emit updates.
+			var mergeable *bool
+			if err := json.Unmarshal([]byte(value), &mergeable); err != nil {
+				t.Fatal(err)
+			}
+			snapshot.Mergeable = mergeable
+			if err := system.ingestObserved(ctx, "session-1", snapshot, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stored, found, err := system.snapshots.Load(ctx, "github:owner/repo#42")
+		if err != nil || !found {
+			t.Fatalf("load PR: found=%v, err=%v", found, err)
+		}
+		data, err := json.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["mergeable"]) != value {
+			t.Fatalf("mergeable=%s, want %s", fields["mergeable"], value)
+		}
+	}
+	events, err := system.sessionLog.LoadStream(ctx, "session-1", eventlog.LoadStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := 0
+	for _, evt := range events {
+		if evt.Type == eventtypes.SessionPRUpdated {
+			updates++
+		}
+	}
+	if updates != 3 {
+		t.Fatalf("updates=%d, want 3", updates)
+	}
+}
+
+func TestExistingPRSnapshotLinksNewSession(t *testing.T) {
+	system := newTestSystem(t)
+	ctx := context.Background()
+	snapshot := testSnapshot("passing")
+	for _, sessionID := range []string{"session-1", "session-2", "session-2"} {
+		if err := system.ingestObserved(ctx, sessionID, snapshot, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := system.sessionLog.LoadStream(ctx, "session-2", eventlog.LoadStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 4 || events[0].Type != eventtypes.SessionPRLinked || events[3].Type != eventtypes.SessionPRUpdated {
+		t.Fatalf("unexpected events for second session: %+v", events)
+	}
+	var link sessionPRLinkedPayload
+	if err := json.Unmarshal(events[0].Payload, &link); err != nil {
+		t.Fatal(err)
+	}
+	if link.PRStreamID != "github:owner/repo#42" {
+		t.Fatalf("link=%+v", link)
+	}
+	prEvents, err := system.prLog.LoadStream(ctx, "github:owner/repo#42", eventlog.LoadStreamOptions{})
+	if err != nil || len(prEvents) != 1 {
+		t.Fatalf("PR events=%d, err=%v", len(prEvents), err)
 	}
 }
 
@@ -141,9 +227,8 @@ func TestIngestObservedWritesDeltaAndNamedCIEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStream session: %v", err)
 	}
-	last := sessionEvents[len(sessionEvents)-1]
-	if last.Type != eventtypes.SessionPRCIStateChanged {
-		t.Fatalf("last session event = %s, want %s", last.Type, eventtypes.SessionPRCIStateChanged)
+	if sessionEvents[len(sessionEvents)-2].Type != eventtypes.SessionPRCIStateChanged || sessionEvents[len(sessionEvents)-1].Type != eventtypes.SessionPRUpdated {
+		t.Fatalf("expected CI summary followed by PR update: %+v", sessionEvents)
 	}
 }
 

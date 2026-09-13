@@ -65,7 +65,7 @@ func TestLocalRebaseSession(t *testing.T) {
 			rebaseGit(t, origin, "add", ".")
 			rebaseGit(t, origin, "commit", "-m", "advance main")
 			latestMain := rebaseGit(t, origin, "rev-parse", "HEAD")
-			session := sessions.State{Branch: "feature", RepoPath: repo, WorktreePath: worktree, PRMergeability: sessions.PRMergeability{HeadSHA: head}}
+			session := sessions.State{Branch: "feature", RepoPath: repo, WorktreePath: worktree}
 			config := conf.AutoRebaseConfig{Remote: "origin", BaseBranch: "main", Push: scenario == "push"}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -90,7 +90,7 @@ func TestLocalRebaseSession(t *testing.T) {
 				cancel()
 				wantErr = true
 			}
-			conflicts, err := (LocalBackend{}).RebaseSession(ctx, session, config)
+			conflicts, err := (LocalBackend{}).RebaseSession(ctx, session, config, head)
 			if (err != nil) != wantErr || conflicts != (scenario == "conflicts") {
 				t.Fatalf("conflicts=%v, err=%v", conflicts, err)
 			}

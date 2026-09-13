@@ -10,12 +10,18 @@ import (
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/agentevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/backends"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/remote"
 	"github.com/Oudwins/droner/pkgs/droner/internals/conf"
 	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 	"github.com/Oudwins/droner/pkgs/droner/internals/messages"
 )
 
+type PullRequestReader interface {
+	Load(ctx context.Context, streamID string) (remote.PullRequestSnapshot, bool, error)
+}
+
 type rebasePayload struct {
+	PRStreamID     string `json:"prStreamId"`
 	Key            string `json:"key"`
 	Remote         string `json:"remote,omitempty"`
 	BaseBranch     string `json:"baseBranch,omitempty"`
@@ -34,10 +40,16 @@ func (s *System) handleAutoRebase(ctx context.Context, evt eventlog.Envelope) er
 		return err
 	}
 	if evt.Type == eventtypes.SessionReady && state.RebaseInProgress {
-		return s.recordRebase(ctx, evt, eventtypes.SessionRebaseFailed, rebasePayload{Key: state.LastRebaseKey, Error: "automatic rebase interrupted by server restart; inspect the worktree before continuing"})
+		return s.recordRebase(ctx, evt, eventtypes.SessionRebaseFailed, rebasePayload{PRStreamID: state.PRStreamID, Key: state.LastRebaseKey, Error: "automatic rebase interrupted by server restart; inspect the worktree before continuing"})
 	}
-	pr := state.PRMergeability
-	if !shouldAutoRebase(state, config) {
+	if !config.Enabled || state.PRStreamID == "" {
+		return nil
+	}
+	pr, found, err := s.pullRequests.Load(ctx, state.PRStreamID)
+	if err != nil {
+		return err
+	}
+	if !found || !shouldAutoRebase(state, pr, config) {
 		return nil
 	}
 	config.BaseBranch = pr.BaseRef
@@ -49,7 +61,7 @@ func (s *System) handleAutoRebase(ctx context.Context, evt eventlog.Envelope) er
 	if !ok {
 		return nil
 	}
-	payload := rebasePayload{Key: pr.RebaseKey(), Remote: config.Remote, BaseBranch: config.BaseBranch}
+	payload := rebasePayload{PRStreamID: state.PRStreamID, Key: rebaseKey(pr), Remote: config.Remote, BaseBranch: config.BaseBranch}
 	claimed, err := s.claimRebase(ctx, evt, payload, config)
 	if err != nil || !claimed {
 		return err
@@ -61,7 +73,7 @@ func (s *System) handleAutoRebase(ctx context.Context, evt eventlog.Envelope) er
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, time.Duration(config.TimeoutSeconds)*time.Second)
 	defer cancel()
-	payload.Conflicts, err = rebaser.RebaseSession(operationCtx, state, config)
+	payload.Conflicts, err = rebaser.RebaseSession(operationCtx, state, config, pr.HeadSHA)
 	if err != nil {
 		return fail(err)
 	}
@@ -109,13 +121,18 @@ func (s *System) recordRebase(ctx context.Context, cause eventlog.Envelope, even
 	return s.recordRebaseLocked(ctx, cause, eventType, payload)
 }
 
-func shouldAutoRebase(state sessions.State, config conf.AutoRebaseConfig) bool {
-	pr := state.PRMergeability
+func shouldAutoRebase(state sessions.State, pr remote.PullRequestSnapshot, config conf.AutoRebaseConfig) bool {
+	conflicts := pr.MergeableState == "dirty" || (pr.Mergeable != nil && !*pr.Mergeable)
 	return config.Enabled && state.LifecycleState == sessions.LifecycleStateReady &&
 		state.PublicState == sessions.PublicStateActiveIdle && !state.RebaseInProgress &&
-		pr.Open && pr.Conflicts && pr.HeadSHA != "" && pr.BaseRef != "" &&
+		pr.State == "open" && pr.ClosedAt == nil && pr.MergedAt == nil &&
+		conflicts && pr.HeadSHA != "" && pr.BaseRef != "" &&
 		(!pr.Draft || config.IncludeDrafts) && (config.BaseBranch == "" || config.BaseBranch == pr.BaseRef) &&
-		state.PRState != "closed" && state.PRState != "merged" && !state.RebaseAttempts[pr.RebaseKey()]
+		!state.RebaseAttempts[rebaseKey(pr)]
+}
+
+func rebaseKey(pr remote.PullRequestSnapshot) string {
+	return fmt.Sprintf("%d:%s:%s:%s", pr.Number, pr.HeadSHA, pr.BaseRef, pr.BaseSHA)
 }
 
 func (s *System) claimRebase(ctx context.Context, cause eventlog.Envelope, payload rebasePayload, config conf.AutoRebaseConfig) (bool, error) {
@@ -125,7 +142,14 @@ func (s *System) claimRebase(ctx context.Context, cause eventlog.Envelope, paylo
 	if err != nil {
 		return false, err
 	}
-	if !shouldAutoRebase(state, config) || state.PRMergeability.RebaseKey() != payload.Key {
+	if state.PRStreamID != payload.PRStreamID {
+		return false, nil
+	}
+	pr, found, err := s.pullRequests.Load(ctx, state.PRStreamID)
+	if err != nil {
+		return false, err
+	}
+	if !found || !shouldAutoRebase(state, pr, config) || rebaseKey(pr) != payload.Key {
 		return false, nil
 	}
 	err = s.recordRebaseLocked(ctx, cause, eventtypes.SessionRebaseStarted, payload)

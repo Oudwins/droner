@@ -9,11 +9,14 @@ import (
 	"testing"
 	"time"
 
+	coredb "github.com/Oudwins/droner/pkgs/droner/dronerd/db"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/eventtypes"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/pullrequests/pullrequestevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/agentevents"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/events/sessions/sessionslog"
 	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/backends"
+	"github.com/Oudwins/droner/pkgs/droner/dronerd/internals/remote"
 	"github.com/Oudwins/droner/pkgs/droner/internals/conf"
 	"github.com/Oudwins/droner/pkgs/droner/internals/eventlog"
 	"github.com/Oudwins/droner/pkgs/droner/internals/messages"
@@ -21,20 +24,22 @@ import (
 
 type rebaseTestBackend struct {
 	remoteTestBackend
-	rebaseCalls int
-	agentCalls  int
-	conflicts   bool
-	rebaseErr   error
-	agentErr    error
-	agentConfig backends.AgentConfig
-	config      conf.AutoRebaseConfig
-	onRebase    func()
-	onResume    func()
+	rebaseCalls     int
+	agentCalls      int
+	conflicts       bool
+	rebaseErr       error
+	agentErr        error
+	agentConfig     backends.AgentConfig
+	config          conf.AutoRebaseConfig
+	expectedHeadSHA string
+	onRebase        func()
+	onResume        func()
 }
 
-func (b *rebaseTestBackend) RebaseSession(_ context.Context, _ sessions.State, config conf.AutoRebaseConfig) (bool, error) {
+func (b *rebaseTestBackend) RebaseSession(_ context.Context, _ sessions.State, config conf.AutoRebaseConfig, expectedHeadSHA string) (bool, error) {
 	b.rebaseCalls++
 	b.config = config
+	b.expectedHeadSHA = expectedHeadSHA
 	if b.onRebase != nil {
 		b.onRebase()
 	}
@@ -56,20 +61,45 @@ func newRebaseTestSystem(t *testing.T) (*System, *rebaseTestBackend, eventlog.En
 	if err := conf.ConfigSchema.Parse(map[string]any{}, &config); err != nil {
 		t.Fatal(err)
 	}
-	log, err := sessionslog.Open(t.TempDir())
+	dataDir := t.TempDir()
+	log, err := sessionslog.Open(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
+	db, err := coredb.OpenSQLiteDB(coredb.DBPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	prs := pullrequestevents.NewSQLitePullRequestSnapshotStore(coredb.New(db))
 	store := backends.NewStore(&config)
 	backend := &rebaseTestBackend{conflicts: true}
 	store.Register(backend)
-	s := New(log, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &config, store)
+	s := New(log, nil, prs, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), &config, store)
 	appendRebaseTestEvent(t, s, eventtypes.SessionQueued, newQueuedPayload(CreateSessionInput{StreamID: "rebase", Harness: conf.HarnessOpenCode, BackendID: conf.BackendLocal, RepoPath: "/repo", AgentConfigJSON: `{"model":"provider/original","agentName":"plan","command":{"name":"old-command"}}`}))
 	appendRebaseTestEvent(t, s, eventtypes.SessionEnrichmentSucceeded, newEnrichmentSucceededPayload("feature", "repo#feature", "/worktree"))
 	appendRebaseTestEvent(t, s, eventtypes.SessionReady, branchPayload{Branch: "feature"})
-	evt := appendRebaseTestEvent(t, s, eventtypes.SessionPRMergeabilityChanged, sessions.PRMergeability{Number: 42, HeadSHA: "head", BaseSHA: "base", BaseRef: "main", Open: true, Conflicts: true})
+	appendRebaseTestEvent(t, s, eventtypes.SessionPRLinked, sessionPRLinkedPayload{PRStreamID: "github:owner/repo#42", PRNumber: 42, State: "open"})
+	evt := updateRebaseTestPR(t, s, remote.PullRequestSnapshot{Provider: "github", RepoOwner: "owner", RepoName: "repo", Number: 42, HeadSHA: "head", BaseSHA: "base", BaseRef: "main", State: "open", MergeableState: "dirty"})
 	return s, backend, evt
+}
+
+func updateRebaseTestPR(t *testing.T, s *System, pr remote.PullRequestSnapshot) eventlog.Envelope {
+	t.Helper()
+	if err := s.pullRequests.(pullrequestevents.PullRequestSnapshotStore).Upsert(context.Background(), pr, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return appendRebaseTestEvent(t, s, eventtypes.SessionPRUpdated, map[string]string{"prStreamId": rebaseTestState(t, s).PRStreamID})
+}
+
+func rebaseTestPR(t *testing.T, s *System) remote.PullRequestSnapshot {
+	t.Helper()
+	pr, found, err := s.pullRequests.Load(context.Background(), rebaseTestState(t, s).PRStreamID)
+	if err != nil || !found {
+		t.Fatalf("load linked PR: found=%v, err=%v", found, err)
+	}
+	return pr
 }
 
 func appendRebaseTestEvent(t *testing.T, s *System, kind eventlog.EventType, payload any) eventlog.Envelope {
@@ -119,23 +149,23 @@ func TestAutoRebaseResolvesConflictsAndDeduplicatesAcrossRestart(t *testing.T) {
 		t.Fatalf("agent: %+v", agent)
 	}
 	text := messages.ToRawText(agent.Message)
-	if !strings.Contains(text, "origin/main") || !strings.Contains(text, "--force-with-lease=refs/heads/feature:head") {
+	if backend.expectedHeadSHA != "head" || !strings.Contains(text, "origin/main") || !strings.Contains(text, "--force-with-lease=refs/heads/feature:head") {
 		t.Fatalf("prompt: %s", text)
 	}
 	if err := s.appendAgentState(context.Background(), state, agentevents.StateIdle); err != nil {
 		t.Fatal(err)
 	}
 	// A fresh process must use the persisted attempt, not an in-memory guard.
-	restarted := New(s.log, nil, nil, s.logger, s.config, s.backends)
+	restarted := New(s.log, nil, s.pullRequests, nil, s.logger, s.config, s.backends)
 	if err := restarted.handleAutoRebase(context.Background(), evt); err != nil {
 		t.Fatal(err)
 	}
 	if backend.rebaseCalls != 1 {
 		t.Fatal("repeated a completed attempt")
 	}
-	pr := rebaseTestState(t, s).PRMergeability
+	pr := rebaseTestPR(t, s)
 	pr.BaseSHA = "new-main"
-	evt = appendRebaseTestEvent(t, s, eventtypes.SessionPRMergeabilityChanged, pr)
+	evt = updateRebaseTestPR(t, s, pr)
 	if err := restarted.handleAutoRebase(context.Background(), evt); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +176,7 @@ func TestAutoRebaseResolvesConflictsAndDeduplicatesAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	pr.BaseSHA = "base"
-	evt = appendRebaseTestEvent(t, s, eventtypes.SessionPRMergeabilityChanged, pr)
+	evt = updateRebaseTestPR(t, s, pr)
 	if err := restarted.handleAutoRebase(context.Background(), evt); err != nil {
 		t.Fatal(err)
 	}
@@ -173,32 +203,135 @@ func TestAutoRebaseWaitsForIdle(t *testing.T) {
 	}
 }
 
-func TestAutoRebaseEligibility(t *testing.T) {
-	for _, scenario := range []string{"disabled", "draft", "clean", "unknown", "closed", "merged", "other-base", "completing", "deleted"} {
+func TestAutoRebaseReadsLatestPRWhenSessionBecomesIdle(t *testing.T) {
+	s, backend, evt := newRebaseTestSystem(t)
+	appendRebaseTestEvent(t, s, eventtypes.SessionAgentBusy, branchPayload{Branch: "feature"})
+	if err := s.handleAutoRebase(context.Background(), evt); err != nil {
+		t.Fatal(err)
+	}
+	pr := rebaseTestPR(t, s)
+	mergeable := true
+	pr.Mergeable, pr.MergeableState = &mergeable, "blocked"
+	pr.RequestedReviewers = []string{"reviewer"}
+	updateRebaseTestPR(t, s, pr)
+	idle := appendRebaseTestEvent(t, s, eventtypes.SessionAgentIdle, branchPayload{Branch: "feature"})
+	if err := s.handleAutoRebase(context.Background(), idle); err != nil {
+		t.Fatal(err)
+	}
+	if backend.rebaseCalls != 0 {
+		t.Fatal("rebased using stale conflict state")
+	}
+
+	mergeable = false
+	pr.MergeableState = "unknown"
+	evt = updateRebaseTestPR(t, s, pr)
+	if err := s.handleAutoRebase(context.Background(), evt); err != nil {
+		t.Fatal(err)
+	}
+	if backend.rebaseCalls != 1 {
+		t.Fatal("did not rebase on GitHub's explicit mergeable=false")
+	}
+}
+
+type pullRequestReaderFunc func(context.Context, string) (remote.PullRequestSnapshot, bool, error)
+
+func (f pullRequestReaderFunc) Load(ctx context.Context, streamID string) (remote.PullRequestSnapshot, bool, error) {
+	return f(ctx, streamID)
+}
+
+func TestAutoRebaseRequiresCurrentLinkedPR(t *testing.T) {
+	for _, scenario := range []string{"missing", "read-error", "closed-before-claim", "head-changed-before-claim", "relinked-before-claim", "old-notification"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, backend, evt := newRebaseTestSystem(t)
-			pr := rebaseTestState(t, s).PRMergeability
+			reader := s.pullRequests
+			reads := 0
+			readErr := errors.New("PR store unavailable")
+			if scenario == "old-notification" {
+				appendRebaseTestEvent(t, s, eventtypes.SessionPRLinked, sessionPRLinkedPayload{PRStreamID: "github:owner/repo#43", PRNumber: 43})
+			}
+			s.pullRequests = pullRequestReaderFunc(func(ctx context.Context, streamID string) (remote.PullRequestSnapshot, bool, error) {
+				reads++
+				pr, found, err := reader.Load(ctx, streamID)
+				switch scenario {
+				case "missing":
+					return remote.PullRequestSnapshot{}, false, nil
+				case "read-error":
+					return remote.PullRequestSnapshot{}, false, readErr
+				case "closed-before-claim":
+					if reads == 2 {
+						pr.State = "closed"
+					}
+				case "head-changed-before-claim":
+					if reads == 2 {
+						pr.HeadSHA = "new-head"
+					}
+				case "relinked-before-claim":
+					if reads == 1 {
+						appendRebaseTestEvent(t, s, eventtypes.SessionPRLinked, sessionPRLinkedPayload{PRStreamID: "github:owner/repo#43", PRNumber: 43})
+					}
+				case "old-notification":
+					if streamID != "github:owner/repo#43" {
+						t.Fatalf("looked up old PR: %s", streamID)
+					}
+				}
+				return pr, found, err
+			})
+			err := s.handleAutoRebase(context.Background(), evt)
+			if scenario == "read-error" {
+				if !errors.Is(err, readErr) {
+					t.Fatalf("err=%v, want %v", err, readErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			state := rebaseTestState(t, s)
+			if backend.rebaseCalls != 0 || len(state.RebaseAttempts) != 0 || state.PublicState != sessions.PublicStateActiveIdle {
+				t.Fatalf("claimed an ineligible PR: calls=%d, state=%+v", backend.rebaseCalls, state)
+			}
+		})
+	}
+}
+
+func TestAutoRebaseEligibility(t *testing.T) {
+	for _, scenario := range []string{"disabled", "draft", "clean", "unknown", "review-required", "failing-checks", "closed", "closed-at", "merged", "other-base", "completing", "deleted"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, backend, evt := newRebaseTestSystem(t)
+			pr := rebaseTestPR(t, s)
 			switch scenario {
 			case "disabled":
 				s.config.Sessions.AutoRebase.Enabled = false
 			case "draft":
 				pr.Draft = true
 			case "clean":
-				pr.Conflicts = false
+				mergeable := true
+				pr.Mergeable, pr.MergeableState = &mergeable, "clean"
 			case "unknown":
-				pr.HeadSHA = ""
+				pr.Mergeable, pr.MergeableState = nil, "unknown"
+			case "review-required", "failing-checks":
+				mergeable := true
+				pr.Mergeable, pr.MergeableState = &mergeable, "blocked"
+				if scenario == "failing-checks" {
+					pr.MergeableState = "unstable"
+					pr.CI.State = "failing"
+				} else {
+					pr.RequestedReviewers = []string{"reviewer"}
+				}
 			case "closed":
-				pr.Open = false
+				pr.State = "closed"
+			case "closed-at":
+				now := time.Now()
+				pr.ClosedAt = &now
 			case "other-base":
 				pr.BaseRef = "develop"
 			case "merged":
-				appendRebaseTestEvent(t, s, eventtypes.SessionPRMerged, sessionPRStateChangedPayload{State: "merged"})
+				now := time.Now()
+				pr.MergedAt = &now
 			case "completing":
 				appendRebaseTestEvent(t, s, eventtypes.SessionCompletionRequested, branchPayload{})
 			case "deleted":
 				appendRebaseTestEvent(t, s, eventtypes.SessionDeletionSuccess, branchPayload{})
 			}
-			evt = appendRebaseTestEvent(t, s, eventtypes.SessionPRMergeabilityChanged, pr)
+			evt = updateRebaseTestPR(t, s, pr)
 			if err := s.handleAutoRebase(context.Background(), evt); err != nil {
 				t.Fatal(err)
 			}
@@ -264,9 +397,9 @@ func TestAutoRebaseFollowsPRBaseAndIncludesDraftsWhenConfigured(t *testing.T) {
 	s.config.Sessions.AutoRebase.IncludeDrafts = true
 	s.config.Sessions.AutoRebase.Remote = "upstream"
 	s.config.Sessions.AutoRebase.Prompt = "Fix {branch} against {remote}/{baseBranch}. {pushInstruction}"
-	pr := rebaseTestState(t, s).PRMergeability
+	pr := rebaseTestPR(t, s)
 	pr.Draft, pr.BaseRef = true, "develop"
-	evt := appendRebaseTestEvent(t, s, eventtypes.SessionPRMergeabilityChanged, pr)
+	evt := updateRebaseTestPR(t, s, pr)
 	if err := s.handleAutoRebase(context.Background(), evt); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +419,8 @@ func TestAutoRebaseSubscriptionProjectsBusySession(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPublicState(t, s, "feature", sessions.PublicStateActiveIdle)
-	appendRebaseTestEvent(t, s, eventtypes.SessionPRMergeabilityChanged, sessions.PRMergeability{Number: 42, HeadSHA: "head", BaseSHA: "base", BaseRef: "main", Conflicts: true, Open: true})
+	appendRebaseTestEvent(t, s, eventtypes.SessionPRLinked, sessionPRLinkedPayload{PRStreamID: "github:owner/repo#42", PRNumber: 42, State: "open"})
+	updateRebaseTestPR(t, s, remote.PullRequestSnapshot{Provider: "github", RepoOwner: "owner", RepoName: "repo", Number: 42, HeadSHA: "head", BaseSHA: "base", BaseRef: "main", MergeableState: "dirty", State: "open"})
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
@@ -296,7 +430,7 @@ func TestAutoRebaseSubscriptionProjectsBusySession(t *testing.T) {
 	if backend.agentConfig.Harness != conf.HarnessPi {
 		t.Fatal("did not retain Pi harness")
 	}
-	assertEventOrder(t, loadEventTypes(t, dataDir, "rebase"), eventtypes.SessionPRMergeabilityChanged, eventtypes.SessionRebaseStarted, eventtypes.SessionRebaseFinished)
+	assertEventOrder(t, loadEventTypes(t, dataDir, "rebase"), eventtypes.SessionPRUpdated, eventtypes.SessionRebaseStarted, eventtypes.SessionRebaseFinished)
 	if err := s.ReportAgentState(context.Background(), "rebase", conf.HarnessPi, agentevents.StateIdle); err != nil {
 		t.Fatal(err)
 	}

@@ -98,11 +98,6 @@ func applySessionEvent(s *sessions.State, evt eventlog.Envelope) (bool, error) {
 		return true, nil
 	case eventtypes.SessionHydrationRequested:
 		return false, nil
-	case eventtypes.SessionPRMergeabilityChanged:
-		if err := json.Unmarshal(evt.Payload, &s.PRMergeability); err != nil {
-			return false, err
-		}
-		return false, nil
 	case eventtypes.SessionRebaseStarted:
 		var payload rebasePayload
 		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
@@ -190,6 +185,7 @@ func applySessionEvent(s *sessions.State, evt eventlog.Envelope) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		s.PRStreamID = payload.PRStreamID
 		s.PRNumber = int64(payload.PRNumber)
 		s.PRState = payload.State
 		s.PRCIState = payload.CIState

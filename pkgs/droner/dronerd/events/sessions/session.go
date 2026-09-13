@@ -31,27 +31,12 @@ type State struct {
 	PRState          string
 	PRCIState        string
 	PRUpdatedAt      time.Time
-	PRMergeability   PRMergeability
+	PRStreamID       string
 	LastRebaseKey    string
 	RebaseAttempts   map[string]bool
 	RebaseInProgress bool
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
-}
-
-// PRMergeability is carried from remote observations into the session stream.
-type PRMergeability struct {
-	Number    int    `json:"number"`
-	HeadSHA   string `json:"headSha"`
-	BaseRef   string `json:"baseRef"`
-	BaseSHA   string `json:"baseSha"`
-	Conflicts bool   `json:"conflicts"`
-	Draft     bool   `json:"draft"`
-	Open      bool   `json:"open"`
-}
-
-func (p PRMergeability) RebaseKey() string {
-	return fmt.Sprintf("%d:%s:%s:%s", p.Number, p.HeadSHA, p.BaseRef, p.BaseSHA)
 }
 
 func DeriveNames(repoPath string, worktreeDir string, branch string) (string, string, error) {

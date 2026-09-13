@@ -285,7 +285,14 @@ event log. Repeated polls, agent idle notifications, and daemon restarts do not
 repeat that attempt; a new PR head or base SHA permits another attempt. Fetch,
 Git, and agent-dispatch failures are recorded as `session.rebase.failed` and
 return the session to idle for inspection. An interrupted rebase is left in place
-for manual recovery. The debugger shows the mergeability and rebase events.
+for manual recovery. The debugger shows PR update notifications and rebase events.
+
+Mergeability, reviews, and CI live together in the persisted PR snapshot. Sessions
+retain their linked PR's stream ID; `session.pr.updated` notifies the rebase process
+to read that PR's latest state. GitHub's nullable `mergeable` and `mergeable_state`
+are preserved, so unknown mergeability and review/check blockers remain distinct
+from confirmed conflicts. The process also reads the latest PR when a session
+becomes idle or ready.
 
 ## Cursor worktree setup
 
