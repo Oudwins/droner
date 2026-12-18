@@ -103,8 +103,8 @@ export default function droner(pi) {
       ),
     )
 
-  // The input hook runs before other extensions can reject a message. Only a matching
-  // message_start confirms it. Pi's queue flag is shared by all senders.
+  // Input hooks can still reject a draft. Require a receipt for this submission
+  // or a matching message_start. Pi's queue flag is shared by all senders.
   function expect(source, text) {
     let resolve
     const promise = new Promise((r) => {
@@ -126,7 +126,13 @@ export default function droner(pi) {
   function startedRun(message) {
     const text = textOf(message.content).trim()
     const r = open[0]
-    if (r?.seen) r.done(open.length === 1 && r.text === text ? { ok: true, runId } : uncertain)
+    if (r?.seen && r.submitting !== 'prompt') r.done(open.length === 1 && r.text === text ? { ok: true, runId } : uncertain)
+  }
+
+  function markQueued(r) {
+    safe(() => update(id, { queued: true }))
+    // Pi owns the draft while queued. It can outlast the normal receipt timeout.
+    if (r.source === 'interactive') clearTimeout(r.timer)
   }
 
   function accepted(result, extra) {
@@ -281,7 +287,10 @@ export default function droner(pi) {
 
   async function humanReceipt(text, promise, advance) {
     const result = await promise
-    if (result.refused) return
+    if (result.refused) {
+      if (advance && !result.aborted && !ctx.ui.getEditorText()) ctx.ui.setEditorText(text)
+      return
+    }
     if (!result.ok) {
       if (!ctx.hasPendingMessages() && !ctx.ui.getEditorText().trim()) ctx.ui.setEditorText(text)
       safe(() => update(id, { uncertain: 'Delivery uncertain. Check the transcript before resending.' }))
@@ -296,18 +305,65 @@ export default function droner(pi) {
 
   function sendAndAdvance() {
     const text = ctx.ui.getEditorText().trim()
-    if (!ctx.isIdle() || ctx.hasPendingMessages() || open.length) {
-      ctx.ui.notify('Pi is busy. Use Enter to steer and stay, then ⌘] to move on.', 'info')
+    if (!text) return { consume: true }
+    if (ctx.hasPendingMessages() || open.length) {
+      ctx.ui.notify('Another message is pending. Your draft is still here.', 'info')
       return { consume: true }
     }
-    if (!text) return { consume: true }
     if (/^[!/]/.test(text)) {
       ctx.ui.notify('⌘Enter only sends messages. Use Enter for commands.', 'warning')
       return { consume: true }
     }
-    const { promise } = expect('interactive', text)
+    // Pi 1.7's built-in footer holds the active AgentSession. Only its prompt API
+    // exposes the per-call queue receipt. Custom footers fall back to message_start.
+    const candidate = tui.children?.at(-1)?.children?.[0]?.session
+    const session = candidate?.sessionManager === ctx.sessionManager ? candidate : null
+    if (session?.isCompacting || (!ctx.isIdle() && !runId)) {
+      ctx.ui.notify('Pi is preparing the conversation. Send again when it finishes.', 'info')
+      return { consume: true }
+    }
+    const { r, promise } = expect('interactive', text)
     void humanReceipt(text, promise, true)
-    return { data: '\r' }
+    if (ctx.isIdle()) return { data: '\r' }
+    void submitSteer(r, session)
+    return { consume: true }
+  }
+
+  async function submitSteer(r, session) {
+    const refused = () => {
+      if (!open.includes(r)) return
+      r.done({ refused: true })
+      ctx.ui.notify('Pi did not queue the message.', 'warning')
+    }
+    try {
+      // An async input hook can outlive the active turn. Until submit completes,
+      // the old turn settling says nothing about whether this draft was accepted.
+      if (!session?.isStreaming || typeof session.prompt !== 'function') {
+        r.submitting = 'editor'
+        await tui.focusedComponent.onSubmit(r.text)
+        if (!open.includes(r)) return
+        if (!ctx.hasPendingMessages()) return refused()
+        r.steer = true
+        return markQueued(r)
+      }
+      r.submitting = 'prompt'
+      tui.focusedComponent.addToHistory?.(r.text)
+      ctx.ui.setEditorText('')
+      await session.prompt(r.text, {
+        streamingBehavior: 'steer',
+        preflightResult(result) {
+          if (!open.includes(r)) return
+          if (result === 'handled') return refused()
+          if (result === 'started') r.submitting = null
+          if (result === 'queued') {
+            markQueued(r)
+            r.done({ ok: true, runId })
+          }
+        },
+      })
+    } catch {
+      refused()
+    }
   }
 
   async function chord(letter) {
@@ -424,13 +480,11 @@ export default function droner(pi) {
       for (const pending of [...open]) pending.done(uncertain)
     } else if (r) {
       r.seen = true
-      r.steer = event.streamingBehavior === 'steer'
+      r.steer = !r.submitting && event.streamingBehavior === 'steer'
       if (r.steer)
         setImmediate(() => {
           if (!open.includes(r) || !c.hasPendingMessages()) return
-          safe(() => update(id, { queued: true }))
-          // A long turn can legitimately outlast the receipt timeout. Pi owns queued drafts.
-          if (r.source === 'interactive') clearTimeout(r.timer)
+          markQueued(r)
         })
     }
     return { action: 'continue' }
@@ -462,7 +516,8 @@ export default function droner(pi) {
     runId = null
     const m = lastAssistant
     // A steer can be dequeued for editing or returned to the editor by an interrupt.
-    for (const r of [...open]) if (r.steer) r.done({ refused: true, ok: false, error: 'Steering was not delivered' })
+    for (const r of [...open])
+      if (r.steer) r.done({ refused: true, aborted: event.aborted, ok: false, error: 'Steering was not delivered' })
     if (event.aborted) {
       safe(() =>
         record(id, {

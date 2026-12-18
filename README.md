@@ -27,7 +27,7 @@ The companion Ghostty and tmux bindings live in [dotfiles](https://github.com/Ou
 | --- | --- |
 | ⌘N | Find a project and write a prompt. ⌘N in the prompt changes project. |
 | ⌘⇧N | Start a new prompt for the current session's owning project. |
-| Enter / ⌘Enter | Send and stay / send and jump to the highest-priority other conversation after acceptance. While Pi is busy, use Enter to steer and ⌘] to move manually. Pi cannot confirm an individual queued message. In the launcher, Enter opens the new thread and ⌘Enter starts it in the background. |
+| Enter / ⌘Enter | Enter sends and stays. ⌘Enter jumps to the next conversation that needs you once Pi accepts your message, including steering while Pi is busy. In the launcher, Enter opens the new thread and ⌘Enter starts it in the background. |
 | ⌘[ / ⌘] | Cycle through actionable conversations. |
 | ⌘K | Find any session, including working, snoozed and settled ones. |
 | Ctrl+X S | Search snooze presets, type a duration like `3h`, `5d` or `2h30m`, or wake a snoozed session. |

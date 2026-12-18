@@ -29,8 +29,10 @@ const live = existsSync(piBin) && has('tmux')
 const tmuxEnv = { ...process.env, TMUX_TMPDIR: join(root, 'tmux') }
 delete tmuxEnv.TMUX
 const tmux = (...args) => execFileSync('tmux', ['-f', '/dev/null', ...args], { env: tmuxEnv, encoding: 'utf8' })
+const cmdEnter = () => tmux('send-keys', '-t', 'pi', '-H', '1b', '5b', '31', '33', '3b', '39', '75')
 const requests = []
 const toolNames = []
+let streaming = Promise.withResolvers()
 let model
 
 async function until(fn, label, ms = 15000) {
@@ -106,6 +108,7 @@ before(async () => {
           `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'mock', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`,
         )
       chunk({ role: 'assistant', content: 'reply ' })
+      if (text.endsWith('hold this turn')) await streaming.promise
       await new Promise((r) => setTimeout(r, /slow/.test(users.at(-1) ? JSON.stringify(users.at(-1)) : '') ? 3000 : 50))
       chunk({ content: `#${requests.length}` }, 'stop')
       res.end('data: [DONE]\n\n')
@@ -121,7 +124,27 @@ before(async () => {
   writeFileSync(
     join(ext, 'reject.mjs'),
     `export default function(pi) {
+    let release
+    pi.on('agent_settled', () => {
+      if (release) setImmediate(release)
+      release = undefined
+    })
+    pi.on('session_before_compact', async (event, ctx) => {
+      ctx.ui.notify('Holding compaction')
+      await new Promise(resolve => event.signal.addEventListener('abort', resolve, { once: true }))
+      return { cancel: true }
+    })
     pi.on('input', (event, ctx) => {
+      if (event.text.endsWith('after settlement')) {
+        ctx.ui.notify('Holding input ' + event.text)
+        return new Promise(resolve => { release = resolve })
+      }
+      if (event.text === 'custom footer hold this turn')
+        ctx.ui.setFooter(() => ({ render: () => ['Custom footer'], invalidate() {} }))
+      if (event.text === 'reject steer' || event.text === 'reject fallback') {
+        ctx.ui.notify('Refused ' + event.text)
+        return { action: 'handled' }
+      }
       if (event.text === 'other draft') return { action: 'transform', text: 'same words' }
       if (event.source === 'extension' && event.text === 'same words') {
         ctx.ui.notify('Refused test input', 'warning')
@@ -154,7 +177,12 @@ else appendFileSync(${JSON.stringify(join(root, 'cli.log'))}, JSON.stringify(arg
   )
   writeFileSync(
     join(agent, 'settings.json'),
-    JSON.stringify({ defaultProvider: 'mock', defaultModel: 'mock', quietStartup: true }),
+    JSON.stringify({
+      defaultProvider: 'mock',
+      defaultModel: 'mock',
+      quietStartup: true,
+      compaction: { keepRecentTokens: 1 },
+    }),
   )
 
   thread = insert({ title: 'Ext test', cwd: work, tmux: 'pi', prompt: 'initial task', isolation: 'scratch' })
@@ -188,6 +216,7 @@ else appendFileSync(${JSON.stringify(join(root, 'cli.log'))}, JSON.stringify(arg
 })
 
 after(() => {
+  streaming.resolve()
   if (live) {
     try {
       tmux('kill-server')
@@ -225,10 +254,10 @@ test(
     assert.equal(get(thread.id).state, 'working')
     assert.deepEqual(await request(thread.id, { op: 'interrupt', runId: 'stale' }), { ok: false, error: 'Stale run' })
     tmux('send-keys', '-t', 'pi', '-l', 'keep draft')
-    tmux('send-keys', '-t', 'pi', '-H', '1b', '5b', '31', '33', '3b', '39', '75')
-    await until(() => /Use Enter to steer/.test(screen()), 'busy ⌘Enter keeps the draft')
     const queued = request(thread.id, { op: 'send', requestId: 'c', message: 'steer this', runId: slow.runId })
     await until(() => get(thread.id).queued, 'queued steering')
+    cmdEnter()
+    await until(() => /Another message is pending/.test(screen()), 'an existing steer cannot confirm the draft')
     assert.equal(calls().length, 0)
     assert.deepEqual(await request(thread.id, { op: 'send', requestId: 'overlap', message: 'cannot wait through Esc' }), {
       ok: false,
@@ -304,13 +333,76 @@ test(
     await until(() => /Settled · 0 need you/.test(screen()), 'status line')
 
     tmux('send-keys', '-t', 'pi', '-l', 'human answer')
-    tmux('send-keys', '-t', 'pi', '-H', '1b', '5b', '31', '33', '3b', '39', '75')
+    cmdEnter()
     await until(() => calls().some((c) => c[0] === 'advance'), 'advance after ⌘Enter receipt')
     t = get(thread.id)
     assert.equal(t.settled, false, 'an accepted human message reopens the thread')
     assert.deepEqual(calls().at(-1), ['advance', thread.id])
     await until(() => get(thread.id).state === 'ready', 'human reply')
     assert.equal(requests.filter((r) => r.endsWith('human answer')).length, 1)
+
+    tmux('send-keys', '-t', 'pi', 'hold this turn', 'Enter')
+    await until(() => requests.at(-1).endsWith('hold this turn'), 'model is streaming')
+    tmux('send-keys', '-t', 'pi', '-l', 'reject steer')
+    cmdEnter()
+    await until(() => /Pi did not queue/.test(screen()), 'a later input hook refused steering')
+    assert.match(screen(), /^reject steer\s*$/m)
+    assert.equal(calls().length, 1, 'refusal does not advance')
+    tmux('send-keys', '-t', 'pi', 'C-u', 'update the plan')
+    cmdEnter()
+    await until(() => get(thread.id).queued && calls().length === 2, 'busy ⌘Enter advances before the model finishes')
+    assert.deepEqual(calls().at(-1), ['advance', thread.id])
+    assert.ok(requests.at(-1).endsWith('hold this turn'))
+    streaming.resolve()
+    await until(() => get(thread.id).state === 'ready' && !get(thread.id).queued, 'steering processed')
+    assert.equal(requests.filter((r) => r.endsWith('update the plan')).length, 1)
+    assert.equal(calls().length, 2, 'dequeue does not advance again')
+
+    async function submitAcrossTurns(label) {
+      streaming = Promise.withResolvers()
+      const turn = 'next ' + label + ' hold this turn'
+      const steer = label + ' after settlement'
+      const count = calls().length
+      tmux('send-keys', '-t', 'pi', turn, 'Enter')
+      await until(() => requests.at(-1).endsWith(turn), 'active turn')
+      tmux('send-keys', '-t', 'pi', '-l', steer)
+      cmdEnter()
+      await until(() => screen().includes('Holding input ' + steer), 'steer held in async hook')
+      streaming.resolve()
+      await until(() => requests.at(-1).endsWith(steer) && get(thread.id).state === 'ready', 'new turn finished')
+      await until(() => calls().length === count + 1, 'advance after ' + label + ' accepts a new turn')
+      assert.deepEqual(calls().at(-1), ['advance', thread.id])
+      assert.doesNotMatch(screen(), new RegExp('^' + steer + '\\s*$', 'm'))
+    }
+    await submitAcrossTurns('built-in footer')
+
+    tmux('send-keys', '-t', 'pi', '/compact', 'Enter')
+    await until(() => /Holding compaction/.test(screen()), 'manual compaction started')
+    tmux('send-keys', '-t', 'pi', '-l', 'hold draft')
+    cmdEnter()
+    await until(() => /Send again when it finishes/.test(screen()), 'compaction refuses without queueing')
+    assert.match(screen(), /^hold draft\s*$/m)
+    tmux('send-keys', '-t', 'pi', 'Escape')
+    await until(() => /compaction cancelled/i.test(screen()), 'compaction cancelled')
+
+    streaming = Promise.withResolvers()
+    tmux('send-keys', '-t', 'pi', 'C-u', 'custom footer hold this turn', 'Enter')
+    await until(
+      () => requests.at(-1).endsWith('custom footer hold this turn') && /Custom footer/.test(screen()),
+      'custom footer',
+    )
+    tmux('send-keys', '-t', 'pi', '-l', 'reject fallback')
+    cmdEnter()
+    await until(() => /Refused reject fallback/.test(screen()), 'fallback steer refused')
+    streaming.resolve()
+    await until(
+      () => get(thread.id).state === 'ready' && /^reject fallback\s*$/m.test(screen()),
+      'fallback restores the draft',
+    )
+    assert.ok(!requests.some((r) => r.endsWith('hold draft') || r.endsWith('reject fallback')))
+    assert.equal(calls().length, 3)
+    tmux('send-keys', '-t', 'pi', 'C-u')
+    await submitAcrossTurns('custom footer')
 
     for (const [key, expected] of [
       ['a', ['popup', 'actions']],
@@ -332,7 +424,7 @@ test(
     tmux('send-keys', '-t', 'pi', 'Enter')
     await until(() => /mock/.test(screen()) && !/^\/model\s*$/m.test(screen()), 'model selector open')
     const before = [calls().length, requests.length, true]
-    tmux('send-keys', '-t', 'pi', '-H', '1b', '5b', '31', '33', '3b', '39', '75')
+    cmdEnter()
     await new Promise((r) => setTimeout(r, 300))
     assert.deepEqual(
       [calls().length, requests.length, /Escape\/Ctrl\+C to cancel/.test(screen())],
