@@ -27,14 +27,21 @@ eventdebug:
 
 build:
     mkdir -p {{bin_dir}}
-    cd ./pkgs/droner && go build -o ../../{{droner_bin}} ./droner
+    ln -sf ../pkgs/droner/pi/cli.mjs {{droner_bin}}
 
-test *args:
-    cd ./pkgs/droner && go test ./... {{args}}
+build-go:
+    mkdir -p {{bin_dir}}
+    cd ./pkgs/droner && go build -o ../../{{droner_bin}}-go ./droner
+
+test-pi:
+    node --test pkgs/droner/pi/*.test.mjs
+
+test *args: test-pi
+    cd ./pkgs/droner && TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" go test ./... {{args}}
 
 [positional-arguments]
-cli *args: build
-    {{droner_bin}} "$@"
+cli *args:
+    node ./pkgs/droner/pi/cli.mjs "$@"
 
 db-generate:
     cd ./pkgs/droner && sqlc generate

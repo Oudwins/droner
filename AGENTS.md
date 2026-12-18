@@ -6,8 +6,15 @@
 3. This is a green field project with no users. We do not need to consider backwards compatibility. Lets aim to make the code as clean as possible without worrying about breaking existing users since no one is using it yet.
 4. We will not support windows. Only macos and linux
 
-## Repository quick map
-- Go module lives in `pkgs/droner` (module name `droner`, Go 1.22).
+## Pi orchestration
+
+The primary CLI is `pkgs/droner/pi/cli.mjs`. Use `just cli --help` or `just build`.
+Node 24+, native Pi, tmux and fzf. SQLite lives in `$DRONER_HOME/pi.sqlite`.
+Use `just test-pi` for the local workflow. Always isolate test homes, Git fixtures
+and tmux sockets. Keep MCP and picker actions on the same state transitions.
+
+## Legacy Go repository map
+- Go module lives in `pkgs/droner` (module name `droner`, Go 1.25).
 - Server entry points live under `pkgs/droner/dronerd/cmd`: dronerd startup code is shared in `cmd/cmd.go`, the dronerd binary is in `cmd/dronerd`, and the event debug command plus its helpers live in `cmd/eventdebug`.
 - The reusable event debug server package now lives in `pkgs/droner/dronerd/eventdebug`; `cmd/eventdebug` is the standalone wrapper and the bundled CLI entrypoint is `droner debugger`.
 - Dronerd's SQLite package and `sqlc` output live under `pkgs/droner/dronerd/db`, with queries in `db/queries` and Goose migrations in `db/migrations`.
@@ -40,13 +47,13 @@
 - Run server only (kills port 57876 first): `just dev-main`.
 - Run event debug UI only: `just dev-debugger`.
 - Manual server run: `go run ./pkgs/droner/dronerd/cmd/dronerd`.
-- Build binaries into `./bin`: `just build`.
+- Build legacy CLI in `./bin`: `just build-go`.
 - Build server only: `go build -o ./bin/dronerd ./pkgs/droner/dronerd/cmd/dronerd`.
-- Build CLI only: `go build -o ./bin/droner ./pkgs/droner/droner`.
-- Run CLI (builds first): `just cli <args>`.
+- Build Go CLI only: `cd pkgs/droner && go build -o ../../bin/droner-go ./droner`.
+- Run Go CLI: `./bin/droner-go <args>`.
 
 ## Tests
-- Run all tests: `cd pkgs/droner && go test ./...`.
+- Run all tests: `just test`.
 - Run a single package: `cd pkgs/droner && go test ./internals/server`.
 - Run a single test by name:
   `cd pkgs/droner && go test ./... -run ^TestName$ -count=1`.
