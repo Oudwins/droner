@@ -1,273 +1,58 @@
 # Droner
 
-Droner manages coding sessions in git worktrees and opens each session in a tmux workspace with `opencode`, a shell, and a split shell window ready to go.
+Run Pi in tmux, keep working conversations out of your way, and jump to the next one that needs an answer. Each session gets Pi in window 1, a shell in window 2 and split shells in window 3.
 
-## What it does
+## Start here
 
-- creates a new git worktree per session
-- starts a tmux session with `opencode`, `terminal`, and `terminal-split` windows
-- optionally seeds the agent with a model, agent name, and prompt
-- tracks long-running work as async tasks through a local HTTP server
-- can keep completed worktrees around or fully delete them later
+Use Node 24+, Pi 1.7, tmux 3.8 with window numbering starting at 1, Git and fzf. Sign in to Pi as usual. The GitHub CLI (`gh`) supplies PR status and logs.
 
-Worktrees are named `<repo>..<session-id>`.
-
-## Requirements
-
-- macOS or Linux
-- Go 1.22+ if building from source
-- `git`
-- `tmux`
-- `opencode`
-
-## Installation
-
-Install both binaries:
-
-```bash
-GOPROXY=direct go install github.com/Oudwins/droner/pkgs/droner/droner@latest
-GOPROXY=direct go install github.com/Oudwins/droner/pkgs/droner/dronerd/cmd/dronerd@latest
+```sh
+just build
+export PATH="$PWD/bin:$PATH"
+droner add ~/Documents/billing
+droner new --project billing --prompt 'Trace the failed refund'
+droner new --no-project --prompt 'Outline the migration'
+droner sessions --needs-me
 ```
 
-Or build from source:
+The dotfiles wrapper runs the same CLI from `~/Documents/droner`. Override `DRONER_CLI` to use another checkout. The launcher also finds repositories in `CODE_PROJECTS` and under `CODE_PROJECTS_PARENT_DIRS` (colon-separated paths). Launch from an attached tmux client to switch into the new session. Use `--background` to return after the launch is recorded.
 
-```bash
-just build-all
-```
+Each independent repository session starts at the fetched remote default commit. Select a local ref explicitly with Ctrl+X B or `--base main` if there is no remote. Existing `.cursor/worktrees.json` setup steps run inside the new worktree. Only add repositories whose setup you trust. No project creates a private scratch folder.
 
-Inside `nix develop` (or when `.envrc` is loaded through direnv), `droner` is also available on `PATH` as a wrapper around `just cli`, so you can use the in-repo development build without installing it globally.
+## Keyboard
 
-On startup, droner automatically runs embedded SQLite migrations for `droner.db` and `droner.sessionslog.db`; no external `goose` binary is required.
+The companion Ghostty and tmux bindings live in [dotfiles](https://github.com/Oudwins/dotfiles). Press Ctrl+X, release it, then press the letter.
 
-## Quick start
+| Keys | What happens |
+| --- | --- |
+| ⌘N | Find a project and write a prompt. ⌘N in the prompt changes project. |
+| ⌘⇧N | Start a new prompt for the current session's owning project. |
+| Enter / ⌘Enter | Enter sends and stays. ⌘Enter jumps to the next conversation that needs you once Pi accepts your message, including steering while Pi is busy. In the launcher, Enter opens the new thread and ⌘Enter starts it in the background. |
+| ⌘[ / ⌘] | Cycle through actionable conversations. |
+| ⌘K | Find any session, including working, snoozed and settled ones. |
+| Ctrl+X S | Search snooze presets, type a duration like `3h`, `5d` or `2h30m`, or wake a snoozed session. |
+| Ctrl+X D | Settle and advance. Open a settled session and use it again to reopen. |
+| Ctrl+X P | Link a GitHub PR, inspect its status, copy or open its URL, or manage its watch. |
+| Ctrl+X A | Find actions, pending approvals, child tasks, waits, project access and checkout recovery. |
+| Ctrl+X M / B / L | In a new prompt, pick a model, base or available runner. |
 
-Start the server:
+Questions come first, then failures, then finished answers. Opening a session leaves its place unchanged. Snoozing hides the whole family while work continues. Wake never submits a prompt. Settle keeps the checkout and history. Escape interrupts the current Pi turn. Stop task also cancels unfinished children after confirmation.
 
-```bash
-droner serve
-```
+## Agents
 
-Create a session from the current repo:
+Pi registers a per-session Droner MCP server. Ask it to launch independent work, delegate a subtask, link a PR or settle the thread. Find the other tools with `tool_search`.
 
-```bash
-droner new --prompt "review the repo"
-```
+- `thread_launch` creates independent work. `delegate_task` starts a separate Pi conversation in the same checkout, including uncommitted changes. Ask for `isolation: "worktree"` to start at the parent's committed HEAD instead.
+- `thread_read`, `thread_list`, `thread_send`, `thread_wait` and `thread_interrupt` follow a run. Cancelling a wait leaves the run alone. Use the original request ID after a lost launch response.
+- An agent starts with its own project. Grant others in Project access. Changing an unrelated independent thread asks for confirmation. Child agents have limited Droner tools. A local shell still has your normal user permissions.
+- PR links and watches belong to the parent. A child sees its own reports and links explicitly shared with it. A PR merge leaves the conversation available until you settle it.
 
-Create a named session for another repo and wait for the setup task:
+A watch refreshes open GitHub PRs about once a minute while the owning Pi session is running. Returns stay queued if Pi is busy. Pi 1.7 cannot end an MCP tool batch on request, so `yieldTurn` leaves the conversation visible when it finishes. Automatic returns still work. Use Actions → Waits to check or cancel a subscription.
 
-```bash
-droner new \
-  --path /path/to/repo \
-  --branch review/api-cleanup \
-  --model openai/gpt-5-mini \
-  --agent build \
-  --prompt "trace the failing tests and fix them" \
-  --wait
-```
+Ellie is the only hosted runner. Build [ellie-acp](https://github.com/Oudwins/ellie-acp) and set `ELLIE_ACP` to its executable path and `ELLIE_URL` to the Ellie API address before starting Pi. Droner only delegates after the wrapper confirms the repository and environment in `session/new`. Older wrappers and unmatched repositories stay unavailable. Standalone Ellie stays disabled until reconnect and exclusive input can be verified.
 
-List active sessions:
+## Storage and recovery
 
-```bash
-droner sessions
-```
+Droner uses Node's built-in SQLite and local sockets. It needs no separate daemon. `DRONER_HOME` defaults to `~/.droner` and contains local session state, launch drafts, scratch folders and managed worktrees. Pi keeps its own conversation files. Droner reopens the exact file for each thread. Use ⌘N or ⌘K in managed panes because switching or forking the underlying Pi session would break that link. An unsent Pi draft survives detaching from tmux while Pi stays alive. If a delivery is uncertain, check the conversation before sending again.
 
-Complete a session but keep its worktree:
-
-```bash
-droner complete review/api-cleanup --wait
-```
-
-Delete a session and remove its worktree:
-
-```bash
-droner del review/api-cleanup --wait
-```
-
-Open the terminal UI:
-
-```bash
-droner tui
-```
-
-## CLI commands
-
-```bash
-droner --version
-droner serve --detach
-droner new --help
-droner sessions --all
-droner task <task-id>
-droner nuke
-```
-
-Notes:
-
-- `droner` with no subcommand opens the TUI when run in an interactive terminal
-- `droner new` uses the current repo if `--path` is omitted
-- `droner complete` stops the tmux session but leaves the worktree on disk
-- `droner del` stops tmux, removes the worktree, and deletes the backing branch
-- GitHub access comes from `GITHUB_TOKEN` or `gh auth login`
-
-## Development migrations
-
-Use the repo-owned migration command through `just`:
-
-```bash
-just db-migrate-up
-just db-migrate-status
-just db-migrate-down target=main
-just db-migrate-version target=sessionslog
-```
-
-Targets:
-
-- `all` (default)
-- `main`
-- `sessionslog`
-
-## Local server API
-
-The server listens on `http://localhost:57876` by default.
-
-```bash
-# health
-curl -sS http://localhost:57876/version
-
-# create session with an auto-generated branch
-curl -sS -X POST http://localhost:57876/sessions \
-  -H "Content-Type: application/json" \
-  -d '{"path":"/path/to/repo"}'
-
-# create session with an explicit branch and agent config
-curl -sS -X POST http://localhost:57876/sessions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "path":"/path/to/repo",
-    "harness":"opencode",
-    "branch":"review/api-cleanup",
-    "agentConfig":{
-      "model":"openai/gpt-5-mini",
-      "agentName":"build",
-      "message":{
-        "parts":[
-          {"type":"text","text":"review the repo and fix the failing tests"}
-        ]
-      }
-    }
-  }'
-
-# create a Pi session (Pi must be installed locally)
-droner new --harness pi --prompt "review the repo"
-
-# list up to the last 100 sessions of any status
-curl -sS http://localhost:57876/sessions
-
-# list only queued and running sessions
-curl -sS "http://localhost:57876/sessions?status=queued&status=running"
-
-# check an async task
-curl -sS http://localhost:57876/tasks/<task-id>
-
-# stop a session but keep its worktree
-curl -sS -X POST http://localhost:57876/sessions/complete \
-  -H "Content-Type: application/json" \
-  -d '{"branch":"review/api-cleanup"}'
-
-# delete a session and remove its worktree
-curl -sS -X DELETE http://localhost:57876/sessions \
-  -H "Content-Type: application/json" \
-  -d '{"branch":"review/api-cleanup"}'
-```
-
-## Configuration
-
-Optional config lives at `$DRONERD_DATA_DIR/droner.json` and defaults to `~/.droner/droner.json`.
-
-Example:
-
-```json
-{
-  "sessions": {
-    "backends": {
-      "default": "local",
-      "local": {
-        "worktreeDir": "~/.droner/worktrees"
-      }
-    },
-    "harness": {
-      "defaults": {
-        "selected": "opencode"
-      },
-      "providers": {
-        "openCode": {
-          "defaultModel": "openai/gpt-5-mini",
-          "hostname": "127.0.0.1",
-          "port": 4096
-        },
-        "pi": {
-          "defaultModel": "openai/gpt-5.6-sol"
-        }
-      }
-    },
-    "naming": {
-      "strategy": "opencode_prompt",
-      "model": "openai/gpt-5-mini"
-    }
-  }
-}
-```
-
-Set `sessions.harness.defaults.selected` to `pi` to use Pi from the TUI. Droner launches Pi's native interactive UI with the user's normal Pi configuration and resumes the most recent Pi conversation for the session worktree. Completing or deleting a Droner session does not remove its Pi conversation history.
-
-Environment variables:
-
-- `DRONER_ENV_PORT`: change the local server port
-- `DRONERD_DATA_DIR`: set the droner data directory (defaults to `~/.droner`)
-- `DRONERD_LOG_LEVEL`: set log level to `debug`, `info`, `warn`, or `error` (defaults to `debug`)
-- `DRONERD_LOG_OUTPUT`: set log sink to `std`, `file`, or `both` (defaults to `file`)
-- `GITHUB_TOKEN`: optional GitHub token (preferred for CI); otherwise droner falls back to `gh auth token`
-
-## Cursor worktree setup
-
-When using the local backend, droner looks for an optional repo-local config at `.cursor/worktrees.json` while creating a new session. If the file exists, droner runs each command in `setup-worktree` independently inside the new worktree before tmux and agent startup.
-
-Example:
-
-```json
-{
-  "setup-worktree": [
-    "nix develop",
-    "cp $ROOT_WORKTREE_PATH/README.md README_COPY.md"
-  ]
-}
-```
-
-Available environment variables for each command:
-
-- `ROOT_WORKTREE_PATH`: path to the repo/worktree droner was started from
-- `WORKTREE_PATH`: path to the new session worktree
-- `SESSION_ID`: droner session id for the new worktree
-
-Notes:
-
-- commands run with `sh -lc`
-- commands run independently, so environment changes do not carry over
-- if any setup command fails, session creation fails
-- this is currently supported only by the local backend
-
-## Development
-
-```bash
-just dev        # run dronerd on 57876 and eventdebug on 57877
-just dev-main   # run only dronerd on 57876
-just dev-debugger # run only eventdebug on 57877
-just cli *args  # build the CLI and run it with arguments
-droner help     # same as above inside nix develop / direnv
-just cli --help # build the CLI and run it
-just test       # run Go tests
-just build-all  # build both binaries into ./bin
-```
-
-## Acknowledgements
-
-Huge thanks to everyone that inspired me to write this
+Run `just test-pi` for the Pi workflow or `just test` to include the legacy Go suite. The previous Go CLI and HTTP service remain separate. Use `just build-go` for the old CLI.
