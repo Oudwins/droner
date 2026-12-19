@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { home } from './store.mjs'
+import { home, transaction } from './store.mjs'
 
 const draftsFile = join(home, 'launch-drafts.json')
 const named = {
@@ -17,6 +17,7 @@ const named = {
   '\x1b[101;5u': 'end',
   '\x1b[117;5u': 'kill',
   '\x1b[100;5u': 'delete',
+  '\x1b[118;5u': 'image',
   '\x1b[106;5u': 'newline',
   '\x1b[13;3u': 'newline',
   '\x1b[13;5u': 'newline',
@@ -51,7 +52,10 @@ const controls = {
   '\x05': 'end',
   '\x15': 'kill',
   '\x04': 'delete',
+  '\x16': 'image',
 }
+const maxImageBytes = 5 << 20
+const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
 // Display text must never carry terminal control sequences (titles, refs, models, errors).
 export const clean = (value) => String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
@@ -66,7 +70,8 @@ export function parseKeys(input) {
     if (rest.startsWith('\x1b[200~')) {
       const end = rest.indexOf('\x1b[201~')
       if (end < 0) break
-      keys.push({ text: rest.slice(6, end).replace(/\r\n?/g, '\n') })
+      // Terminals paste nothing when the clipboard only holds an image.
+      keys.push(end === 6 ? { name: 'image' } : { text: rest.slice(6, end).replace(/\r\n?/g, '\n') })
       i += end + 6
       continue
     }
@@ -118,9 +123,68 @@ function loadDrafts() {
   }
 }
 
-function saveDrafts(drafts) {
-  writeFileSync(draftsFile + '.tmp', JSON.stringify(drafts), { mode: 0o600 })
-  renameSync(draftsFile + '.tmp', draftsFile)
+// Apply one project's draft to the latest file under the SQLite lock; launchers and workers share it.
+function saveDraft(key, draft) {
+  transaction(() => {
+    const drafts = loadDrafts()
+    if (draft) drafts[key] = draft
+    else delete drafts[key]
+    const tmp = `${draftsFile}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(drafts), { mode: 0o600 })
+    renameSync(tmp, draftsFile)
+  })
+}
+
+// Same payload retries reuse the request id so a lost receipt cannot launch twice.
+const fingerprint = (request) => createHash('sha256').update(JSON.stringify(request)).digest('hex')
+
+// A failed background launch puts its prompt back unless a newer draft took the slot.
+export function restoreDraft({ requestId, ...request }) {
+  const key = request.project ?? ''
+  return transaction(() => {
+    if (loadDrafts()[key]?.text) return false
+    saveDraft(key, {
+      text: request.message,
+      model: request.model,
+      target: request.target,
+      images: request.attachments ?? [],
+      requestId,
+      attempt: fingerprint(request),
+    })
+    return true
+  })
+}
+
+const output = (command, args) =>
+  new Promise((resolve) =>
+    execFile(command, args, { encoding: 'buffer', maxBuffer: 64 << 20 }, (error, stdout) =>
+      resolve(error ? null : stdout),
+    ),
+  )
+
+export async function readClipboardImage() {
+  if (process.platform === 'darwin') {
+    const out = await output('osascript', ['-e', 'the clipboard as «class PNGf»'])
+    const hex = out && /«data PNGf([0-9A-F]*)»/i.exec(out.toString())?.[1]
+    return hex ? { type: 'image', mimeType: 'image/png', data: Buffer.from(hex, 'hex').toString('base64') } : null
+  }
+  for (const [list, read] of [
+    [['wl-paste', ['--list-types']], (type) => ['wl-paste', ['--no-newline', '--type', type]]],
+    [
+      ['xclip', ['-selection', 'clipboard', '-t', 'TARGETS', '-o']],
+      (type) => ['xclip', ['-selection', 'clipboard', '-t', type, '-o']],
+    ],
+  ]) {
+    const available = (await output(...list))
+      ?.toString()
+      .toLowerCase()
+      .split('\n')
+      .map((t) => t.trim())
+    const mimeType = imageTypes.find((t) => available?.includes(t))
+    const data = mimeType && (await output(...read(mimeType)))
+    if (data?.length) return { type: 'image', mimeType, data: data.toString('base64') }
+  }
+  return null
 }
 
 function run(command, args, input, cwd) {
@@ -173,16 +237,16 @@ async function models(cwd) {
   })
 }
 
-export async function launcher({ here, current, launch, ellieAvailable, workspace }) {
+export async function launcher({ here, current, launch, ellieAvailable, workspace, clipboard = readClipboardImage }) {
   const ws = workspace ?? (await import('./workspace.mjs'))
   const { stdin, stdout } = process
   if (!stdin.isTTY) throw Error('droner launch needs a terminal')
-  const drafts = loadDrafts()
   const bases = new Map()
   const chosen = new Map()
 
   async function pickProject(note = '') {
     for (;;) {
+      const drafts = loadDrafts()
       const items = [
         ...ws
           .projects()
@@ -213,12 +277,13 @@ export async function launcher({ here, current, launch, ellieAvailable, workspac
   const base = () => chosen.get(project) ?? bases.get(project)?.value
   function open(p) {
     project = p
-    const d = drafts[p ?? ''] ?? {}
+    const d = loadDrafts()[p ?? ''] ?? {}
     const chars = Array.from(d.text ?? '')
     s = {
       chars,
       cursor: chars.length,
       model: d.model ?? null,
+      images: d.images ?? [],
       target: d.target === 'ellie' && ellieOk() ? 'ellie' : 'pi',
       requestId: d.requestId ?? randomUUID(),
       attempt: d.attempt,
@@ -242,10 +307,18 @@ export async function launcher({ here, current, launch, ellieAvailable, workspac
   }
   const persist = () => {
     const key = project ?? ''
-    if (s.chars.length || s.model || s.target !== 'pi')
-      drafts[key] = { text: s.chars.join(''), model: s.model, target: s.target, requestId: s.requestId, attempt: s.attempt }
-    else delete drafts[key]
-    saveDrafts(drafts)
+    const keep = s.chars.length || s.images.length || s.model || s.target !== 'pi'
+    saveDraft(
+      key,
+      keep && {
+        text: s.chars.join(''),
+        model: s.model,
+        target: s.target,
+        images: s.images,
+        requestId: s.requestId,
+        attempt: s.attempt,
+      },
+    )
   }
 
   let pending = '',
@@ -262,7 +335,7 @@ export async function launcher({ here, current, launch, ellieAvailable, workspac
     const b = base()
     const entry = bases.get(project)
     if (b) return `${b.ref} ${String(b.sha).slice(0, 12)}${b === entry.value ? '' : ' · Local only'}`
-    if (entry.pending) return 'Fetching default branch… (submit waits)'
+    if (entry.pending) return 'Fetching default branch…'
     return `Fetch failed: ${entry.error} · Ctrl+X B to pick a Local only base`
   }
 
@@ -275,9 +348,10 @@ export async function launcher({ here, current, launch, ellieAvailable, workspac
       `Project  ${project === null ? 'No project' : tilde(project)}`,
       `Base     ${baseLabel()}`,
       `Run      ${s.target === 'ellie' ? 'Ellie' : 'Pi'} · ${s.model ?? 'default model'}`,
+      ...(s.images.length ? [`Images   ${s.images.length} attached · Ctrl+X I removes the last`] : []),
       chord
-        ? 'Ctrl+X… Enter background · B base · M model · L Pi/Ellie'
-        : status || 'Enter start · ⌘Enter background · Ctrl+X B/M/L · ⌘N project · Esc close',
+        ? 'Ctrl+X… B base · M model · L Pi/Ellie · I remove image'
+        : status || 'Enter start · Ctrl+V image · Ctrl+X B/M/L · ⌘N project · Esc close',
       '─'.repeat(width),
     ].map(fit)
     const { rows, pos } = layout(s.chars, s.cursor, width)
@@ -358,35 +432,48 @@ export async function launcher({ here, current, launch, ellieAvailable, workspac
       return e < 0 ? s.chars.length : e
     }
 
-    function submit(background) {
+    function submit() {
       const message = s.chars.join('')
       if (!message.trim()) return
-      if (project !== null && !base()) {
-        status = 'Base not ready · wait for the fetch or pick one with Ctrl+X B'
+      if (s.target === 'ellie' && s.images.length) {
+        status = 'Ellie does not take images · Ctrl+X I removes them'
         return
       }
+      const b = base()
+      // An unresolved base is fetched by the background launch.
       const request = {
         project,
-        base: project === null ? null : { ref: base().ref, sha: base().sha },
+        base: b ? { ref: b.ref, sha: b.sha } : null,
         model: s.model,
         target: s.target,
         message,
+        attachments: s.images.length ? s.images : undefined,
       }
-      const attempt = JSON.stringify(request)
-      // Same payload retries reuse the id so a lost receipt cannot launch twice.
+      const attempt = fingerprint(request)
       if (s.attempt && s.attempt !== attempt) s.requestId = randomUUID()
       s.attempt = attempt
-      persist()
+      // Clear the draft before the handoff so a fast failure can restore it.
+      saveDraft(project ?? '')
       task(async () => {
-        status = 'Launching…'
-        render()
         try {
-          const thread = await launch({ ...request, requestId: s.requestId }, background)
-          delete drafts[project ?? '']
-          saveDrafts(drafts)
-          finish(thread)
+          await launch({ ...request, requestId: s.requestId })
+          finish(request)
         } catch (error) {
           status = `Launch failed: ${clean(error?.message ?? error)} · draft kept`
+        }
+      })
+    }
+
+    function pasteImage() {
+      task(async () => {
+        status = 'Reading clipboard…'
+        render()
+        const image = await clipboard()
+        if (!image) status = 'No image in the clipboard'
+        else if (Buffer.byteLength(image.data, 'base64') > maxImageBytes) status = 'Image is too large (max 5 MiB)'
+        else {
+          s.images.push(image)
+          status = ''
         }
       })
     }
@@ -400,15 +487,16 @@ export async function launcher({ here, current, launch, ellieAvailable, workspac
       if (chord) {
         chord = false
         const c = key.text?.toLowerCase()
-        if (key.name === 'enter' || key.name === 'background') submit(true)
+        if (key.name === 'enter' || key.name === 'background') submit()
+        else if (c === 'i') s.images.pop()
         else if (c === 'b') chooseBase()
         else if (c === 'm') chooseModel()
         else if (c === 'l') chooseTarget()
         return
       }
       const { name } = key
-      if (name === 'enter') submit(false)
-      else if (name === 'background') submit(true)
+      if (name === 'enter' || name === 'background') submit()
+      else if (name === 'image') pasteImage()
       else if (name === 'chord') chord = true
       else if (name === 'escape') {
         persist()

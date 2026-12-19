@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { get, threads, needs, organize, uid, snoozed, record } from './store.mjs'
-import { launch, open, navigate, provision, deliver } from './control.mjs'
+import { text } from 'node:stream/consumers'
+import { cli, get, threads, needs, organize, uid, snoozed, record } from './store.mjs'
+import { launch, open, navigate, provision, deliver, notify } from './control.mjs'
 import { projects, addProject, rootFor } from './workspace.mjs'
 import { ellieAvailable } from './ellie.mjs'
 import { serve, summary } from './mcp.mjs'
@@ -58,7 +59,10 @@ async function main() {
     case 'deliver':
       return deliver(arg)
     case 'provision':
-      return provision(arg)
+      return provision(arg).catch((error) => {
+        if (process.env.DRONER_NOTIFY) notify(`Setup failed · ${get(arg).title} · ${error.message} · Ctrl+X A to retry`)
+        throw error
+      })
     case 'picker':
       return picker(arg, extra)
     case 'popup':
@@ -67,18 +71,37 @@ async function main() {
       return console.log(snoozeRows(arg || '').join('\n'))
     case 'launch': {
       const { launcher } = await import('./launcher.mjs')
-      const owner = current()
       await launcher({
         here: arg === '--here',
-        current: owner,
+        current: current(),
         ellieAvailable: (project) => ellieAvailable(project, true),
-        launch: async (input, background) => {
-          const thread = await launch(input, { background })
-          if (background) await navigate(owner?.id)
-          else await open(thread.id)
-          return thread
-        },
+        // Hand off to a detached worker so the popup closes and the user stays put.
+        launch: (input) =>
+          new Promise((resolve, reject) => {
+            const worker = spawn(process.execPath, [cli, 'submit'], {
+              stdio: ['pipe', 'ignore', 'ignore'],
+              detached: true,
+            })
+            worker.on('error', reject)
+            worker.stdin.on('error', reject)
+            worker.stdin.end(JSON.stringify(input), (error) => (error ? reject(error) : resolve()))
+            worker.unref()
+          }),
       })
+      // The default-branch lookup may still be running. Close the popup now.
+      process.exit()
+    }
+    case 'submit': {
+      const input = JSON.parse(await text(process.stdin))
+      // The provision worker inherits this and reports setup failures too.
+      process.env.DRONER_NOTIFY = '1'
+      try {
+        await launch(input, { background: true })
+      } catch (error) {
+        const { restoreDraft } = await import('./launcher.mjs')
+        notify(`Launch failed · ${error.message}${restoreDraft(input) ? ' · draft restored' : ''}`)
+        throw error
+      }
       return
     }
     case 'new': {

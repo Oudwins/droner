@@ -45,6 +45,19 @@ function previous(key, input) {
   return JSON.parse(row.result)
 }
 
+// Background launches report failures in the tmux status line of the client that asked.
+export function notify(message) {
+  const client = process.env.DRONER_CLIENT
+  const text = String(message)
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+    .replaceAll('#', '##')
+  try {
+    execFileSync('tmux', ['display-message', '-d', '10000', ...(client ? ['-c', client] : []), 'Droner: ' + text], {
+      stdio: 'ignore',
+    })
+  } catch {}
+}
+
 export async function provision(id) {
   try {
     let t = get(id)
