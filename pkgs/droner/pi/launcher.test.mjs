@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 const root = mkdtempSync(join(tmpdir(), 'droner-launcher-'))
 process.env.DRONER_HOME = join(root, 'home')
-const { parseKeys, layout, clean } = await import('./launcher.mjs')
+const { parseKeys, layout, clean, restoreDraft } = await import('./launcher.mjs')
 const src = join(root, 'src')
 const launcherUrl = new URL('./launcher.mjs', import.meta.url).href
 
@@ -20,6 +20,7 @@ test('parseKeys maps submit, chord, newline and project keys', () => {
   assert.deepEqual(names('\x1b[1;5D'), ['ignored'])
   assert.deepEqual(parseKeys('a\x1b[27;9').rest, '\x1b[27;9')
   assert.deepEqual(parseKeys('a\x1b').rest, '\x1b')
+  assert.deepEqual(names('\x16\x1b[118;5u\x1b[200~\x1b[201~'), ['image', 'image', 'image'])
 })
 
 test('tmux popup extended keys keep background, newline and chords distinct', () => {
@@ -102,10 +103,10 @@ const workspace = {
 const result = await launcher({
   here: c.here, current: c.current, workspace,
   ellieAvailable: p => p === c.ellie,
-  launch: async (req, background) => {
-    appendFileSync(c.dir + '/calls', JSON.stringify({ req, background }) + '\\n')
+  clipboard: async () => c.image ?? null,
+  launch: async (req) => {
+    appendFileSync(c.dir + '/calls', JSON.stringify({ req }) + '\\n')
     if (rejects-- > 0) throw Error('server said no')
-    return { id: 't1' }
   },
 })
 writeFileSync(c.dir + '/result', JSON.stringify(result ?? null))
@@ -127,62 +128,74 @@ process.exit(0)
   }
 }
 
-test('picker, fetch gate, newline and foreground launch', async () => {
-  const run = start({ projects: [`${src}/alpha`, `${src}/beta`], fetchMs: 600 })
+test('picker, newline and submit while the base is still fetching', async () => {
+  const run = start({ projects: [`${src}/alpha`, `${src}/beta`], fetchMs: 5000 })
   await see('Add repository')
   type('beta')
   await see(`beta  ${src}/beta`)
   key('Enter')
   await see('Fetching default branch')
   type('hello')
-  key('Enter')
-  await see('Base not ready')
-  assert.equal(run.calls().length, 0)
-  await see('origin/main aaaaaaaaaaaa')
   hex('\x1b[13;2u')
   type('world')
   key('Enter')
-  assert.equal(await run.result().then((r) => r.id), 't1')
-  const [{ req, background }] = run.calls()
-  assert.equal(background, false)
+  await run.result()
+  const [{ req }] = run.calls()
   assert.deepEqual(
     { ...req, requestId: undefined },
-    {
-      project: `${src}/beta`,
-      base: { ref: 'origin/main', sha: 'aaaaaaaaaaaaaaaa' },
-      model: null,
-      target: 'pi',
-      message: 'hello\nworld',
-      requestId: undefined,
-    },
+    { project: `${src}/beta`, base: null, model: null, target: 'pi', message: 'hello\nworld', requestId: undefined },
   )
 })
 
-test('rejected background launch keeps the draft and retries with the same request id', async () => {
+test('Ctrl+V attaches clipboard images, Ctrl+X I removes one, and drafts keep them', async () => {
+  const image = { type: 'image', mimeType: 'image/png', data: Buffer.from('png').toString('base64') }
+  let run = start({ projects: [`${src}/alpha`], here: true, current: { project: `${src}/alpha` }, image })
+  await see('origin/main')
+  type('look at this')
+  key('C-v')
+  await see('Images   1 attached')
+  hex('\x1b[200~\x1b[201~')
+  await see('Images   2 attached')
+  key('C-x', 'i')
+  await see('Images   1 attached')
+  key('Escape')
+  await run.result()
+
+  run = start({ projects: [`${src}/alpha`], here: true, current: { project: `${src}/alpha` } })
+  await see('Images   1 attached')
+  key('C-v')
+  await see('No image in the clipboard')
+  key('Enter')
+  await run.result()
+  const [{ req }] = run.calls()
+  assert.equal(req.message, 'look at this')
+  assert.deepEqual(req.attachments, [image])
+})
+
+test('rejected launch keeps the draft and retries with the same request id', async () => {
   const run = start({ projects: [`${src}/alpha`], here: true, current: { project: `${src}/alpha` }, rejects: 2 })
   await see('origin/main')
   type('task one')
   hex('\x1b[27;9;13~')
   await see('Launch failed: server said no')
   await see('task one')
+  const drafts = JSON.parse(readFileSync(join(process.env.DRONER_HOME, 'launch-drafts.json'), 'utf8'))
+  assert.equal(drafts[`${src}/alpha`].text, 'task one')
   key('C-x', 'Enter')
   await until(() => run.calls().length === 2, 'retry')
   hex('!')
-  hex('\x1b[13;9u')
+  key('Enter')
   await run.result()
   const [a, b, c] = run.calls()
-  assert.ok(a.background && b.background && c.background)
   assert.equal(a.req.requestId, b.req.requestId)
   assert.notEqual(b.req.requestId, c.req.requestId)
   assert.equal(c.req.message, 'task one!')
 })
 
-test('fetch failure needs an explicit local base; Esc in the picker keeps nothing selected', async () => {
+test('fetch failure offers a local base; Esc in the picker keeps nothing selected', async () => {
   const run = start({ projects: [`${src}/alpha`], here: true, cwd: `${src}/alpha/pkg`, fetchFails: true })
   await see('Fetch failed: no remote')
   type('fix it')
-  key('Enter')
-  await see('Base not ready')
   key('C-x', 'b')
   await see('feature  bbbbbbbbbbbb  Local only')
   key('Escape')
@@ -243,4 +256,28 @@ test('drafts are kept per project across Esc and Cmd+N; model, Ellie and paste a
   assert.equal(drafts[`${src}/alpha`].text, 'alpha draft')
   assert.equal(drafts[''].text, 'scratch \x1b]0;pwned\x07')
   assert.equal(drafts[`${src}/beta`], undefined)
+})
+
+test('restoreDraft puts a failed launch back with its request id unless a newer draft exists', () => {
+  const file = join(process.env.DRONER_HOME, 'launch-drafts.json')
+  const request = { project: '/p', base: null, model: null, target: 'pi', message: 'retry me', requestId: 'r1' }
+  assert.equal(restoreDraft(request), true)
+  const draft = JSON.parse(readFileSync(file, 'utf8'))['/p']
+  assert.equal(draft.text, 'retry me')
+  assert.equal(draft.requestId, 'r1')
+  assert.deepEqual(draft.images, [])
+  assert.equal(restoreDraft({ ...request, message: 'other', requestId: 'r2' }), false)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8'))['/p'].text, 'retry me')
+})
+
+test('an open launcher keeps a draft restored by a background worker', async () => {
+  const run = start({ projects: [`${src}/beta`], here: true, current: { project: `${src}/beta` } })
+  await see('origin/main')
+  restoreDraft({ project: '/restored', base: null, model: null, target: 'pi', message: 'restored', requestId: 'r3' })
+  type('typing')
+  key('Escape')
+  await run.result()
+  const drafts = JSON.parse(readFileSync(join(process.env.DRONER_HOME, 'launch-drafts.json'), 'utf8'))
+  assert.equal(drafts['/restored'].text, 'restored')
+  assert.equal(drafts[`${src}/beta`].text, 'typing')
 })

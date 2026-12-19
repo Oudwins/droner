@@ -27,7 +27,7 @@ The companion Ghostty and tmux bindings live in [dotfiles](https://github.com/Ou
 | --- | --- |
 | ⌘N | Find a project and write a prompt. ⌘N in the prompt changes project. |
 | ⌘⇧N | Start a new prompt for the current session's owning project. |
-| Enter / ⌘Enter | Enter sends and stays. ⌘Enter jumps to the next conversation that needs you once Pi accepts your message, including steering while Pi is busy. In the launcher, Enter opens the new thread and ⌘Enter starts it in the background. |
+| Enter / ⌘Enter | Enter sends and stays. ⌘Enter jumps to the next conversation that needs you once Pi accepts your message, including steering while Pi is busy. In the launcher, Enter starts the new thread in the background and keeps you where you are. A failed launch shows in the tmux status line and restores the draft. |
 | ⌘[ / ⌘] | Cycle through actionable conversations. |
 | ⌘K | Find any session, including working, snoozed and settled ones. |
 | Ctrl+X S | Search snooze presets, type a duration like `3h`, `5d` or `2h30m`, or wake a snoozed session. |
@@ -35,6 +35,7 @@ The companion Ghostty and tmux bindings live in [dotfiles](https://github.com/Ou
 | Ctrl+X P | Link a GitHub PR, inspect its status, copy or open its URL, or manage its watch. |
 | Ctrl+X A | Find actions, pending approvals, child tasks, waits, project access and checkout recovery. |
 | Ctrl+X M / B / L | In a new prompt, pick a model, base or available runner. |
+| Ctrl+V / Ctrl+X I | In a new prompt, attach the clipboard image or remove the last one. Uses `osascript` on macOS and `wl-paste` or `xclip` on Linux. |
 
 Questions come first, then failures, then finished answers. Opening a session leaves its place unchanged. Snoozing hides the whole family while work continues. Wake never submits a prompt. Settle keeps the checkout and history. Escape interrupts the current Pi turn. Stop task also cancels unfinished children after confirmation.
 
