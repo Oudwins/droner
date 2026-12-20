@@ -18,25 +18,27 @@ const time = (ms) =>
     minute: '2-digit',
   })
 
-export function label(t) {
+const colors = { Question: 33, Failed: 31, Ready: 32, Working: 34, Waiting: 36, Snoozed: 35, Settled: 90 }
+const fields = (list) => list.filter(Boolean).map(clean)
+
+// Branch first so the sessionizer finds a thread by it; color adds ANSI to the status for fzf --ansi.
+export function label(t, color = false) {
   const parent = t.parentId && get(t.parentId)
   const owner = parent || t
   const wake = snoozed(owner) ? [owner.snoozeUntil > 0 && 'until ' + time(owner.snoozeUntil), t.state] : []
-  return clean(
-    [
-      status(t),
+  const state = status(t)
+  return [
+    ...fields([t.branch, t.title]),
+    color ? `\x1b[${colors[state]}m${state}\x1b[0m` : state,
+    ...fields([
       ...wake,
-      t.title,
       parent && 'child of ' + parent.title,
       t.project ? basename(t.project) : 'No project',
-      t.branch,
       t.deliveryError || t.reason,
       t.removed && 'Checkout removed',
       ...t.prs.map((p) => '#' + p.number + ' ' + (p.checks || p.state || '')),
-    ]
-      .filter(Boolean)
-      .join(' · '),
-  )
+    ]),
+  ].join(' · ')
 }
 
 function fzf(prompt, lines, args = []) {

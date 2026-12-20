@@ -147,6 +147,54 @@ async function setup(thread) {
   writeFileSync(marker, '')
 }
 
+const namingPrompt = `Generate a short (1-3 words) git branch name for this coding session.
+
+Return ONLY the name, with no additional text.
+Rules:
+- lowercase ASCII
+- only letters a-z, numbers 0-9, and hyphen (-)
+- kebab-case
+- no spaces
+- no punctuation
+- no quotes
+- no markdown
+
+User prompt:
+`
+const slug = (s) =>
+  s
+    .trim()
+    .split('\n')[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+
+// A small model names the branch from the prompt, as Droner's Go backend did; a random suffix keeps it unique.
+export async function branchName(project, prompt) {
+  const pi = process.env.DRONER_PI || which('pi')
+  const model = process.env.DRONER_NAMING_MODEL || 'cliproxyapi/claude-haiku-5-5'
+  const args = ['-p', '--no-session', '--no-tools', '--no-skills', '--no-prompt-templates', '--no-context-files']
+  const call = exec(pi, [...args, '--thinking', 'off', '--model', model, namingPrompt + prompt], {
+    cwd: project,
+    timeout: 30_000,
+  })
+  // Pi -p waits on an open stdin.
+  call.child.stdin.end()
+  const prefix = await call.then(({ stdout }) => slug(stdout), () => '')
+  const letters = 'abcdefghijklmnopqrstuvwxyz'
+  for (let i = 0; i < 100; i++) {
+    const pick = () => letters[Math.floor(Math.random() * letters.length)]
+    const suffix = pick() + pick() + pick() + '-' + String(Math.floor(Math.random() * 100)).padStart(2, '0')
+    const name = prefix ? prefix + '-' + suffix : suffix
+    const taken = await git(project, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + name).then(
+      () => true,
+      () => false,
+    )
+    if (!taken) return name
+  }
+  throw new Error('no free branch name')
+}
+
 export async function prepare(thread) {
   if (thread.isolation === 'shared') return
   if (thread.isolation !== 'worktree') return void mkdirSync(thread.cwd, { recursive: true, mode: 0o700 })

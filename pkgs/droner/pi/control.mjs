@@ -19,7 +19,7 @@ import {
   needs,
   pending,
 } from './store.mjs'
-import { defaultBase, localBases, prepare, start, focus } from './workspace.mjs'
+import { defaultBase, localBases, branchName, prepare, start, focus } from './workspace.mjs'
 import { ellieAvailable } from './ellie.mjs'
 
 const hash = (input) =>
@@ -62,6 +62,14 @@ export async function provision(id) {
   try {
     let t = get(id)
     if (t.stopping || t.cancelled || t.finished) return
+    if (t.isolation === 'worktree' && !t.branch) {
+      const branch = await branchName(t.project, t.prompt)
+      t = update(id, (d) => {
+        d.branch = branch
+      })
+      // Stop may land while the model names the branch.
+      if (t.stopping || t.cancelled || t.finished) return
+    }
     if (!t.prepared && t.target === 'pi') await prepare(t)
     t = update(id, (d) => {
       d.prepared = true
@@ -112,7 +120,6 @@ export async function launch(input, { caller, child = false, background = true }
     if (!base) throw Error('Unknown base reference')
   }
   const id = uid()
-  const branch = isolation === 'worktree' ? 'droner/' + id : null
   const cwd =
     isolation === 'shared'
       ? caller.cwd
@@ -139,7 +146,6 @@ export async function launch(input, { caller, child = false, background = true }
       model,
       target,
       cwd,
-      branch,
       base: base?.sha,
       ref: base?.ref,
       isolation,
