@@ -129,7 +129,7 @@ async function main() {
       return
     }
     case 'rows':
-      for (const t of sessions()) console.log([t.id, t.tmux, label(t), !t.parentId && snoozed(t) ? 1 : 0].join('\t'))
+      for (const t of sessions()) console.log([t.id, t.tmux, label(t, true), !t.parentId && snoozed(t) ? 1 : 0].join('\t'))
       return
     case 'sessions': {
       const all = sessions()
