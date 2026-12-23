@@ -129,7 +129,9 @@ async function main() {
       return
     }
     case 'rows':
-      for (const t of sessions()) console.log([t.id, t.tmux, label(t, true), !t.parentId && snoozed(t) ? 1 : 0].join('\t'))
+      // Children stay out of the tmux switcher. Open them from the parent's Child tasks.
+      for (const t of sessions().filter((t) => !t.parentId))
+        console.log([t.id, t.tmux, label(t, true), snoozed(t) ? 1 : 0].join('\t'))
       return
     case 'sessions': {
       const all = sessions()
